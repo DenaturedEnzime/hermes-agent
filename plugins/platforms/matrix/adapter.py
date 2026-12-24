@@ -1218,7 +1218,6 @@ class MatrixAdapter(BasePlatformAdapter):
         from mautrix.client.dispatcher import MembershipEventDispatcher
         client.add_dispatcher(MembershipEventDispatcher)  # without this INVITE never fires
         client.add_event_handler(EventType.ROOM_MESSAGE, self._on_room_message, wait_sync=True)
-        client.add_event_handler(EventType.REACTION, self._on_reaction, wait_sync=True)
         client.add_event_handler(IntEvt.INVITE, self._on_invite, wait_sync=True)
         self._startup_ts = time.time()
         self._catch_up.start_connect()  # disconnect() above flushed any open window; count only this connect
@@ -1638,6 +1637,10 @@ class MatrixAdapter(BasePlatformAdapter):
         return await self._send_picker(
             chat_id, lines, emoji_choices, session_key, on_choice_selected, metadata,
             self._choice_picker_prompts_by_event, "choice picker")
+
+    # Matrix doesn't encrypt reactions, so without these Hermes asks for a typed answer instead
+    _send_exec_approval_prompt = BasePlatformAdapter._send_exec_approval_prompt
+    send_model_picker = send_choice_picker = None
 
     def format_message(self, content: str) -> str:
         """Markdown passes through; strip image markdown (media is uploaded separately)."""
