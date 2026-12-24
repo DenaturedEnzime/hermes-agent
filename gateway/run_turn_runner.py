@@ -986,6 +986,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         msg = approval_text_prompt(adapter, ctx._status_chat_id, ctx.session_key or "", approval_data.get("request_id"),
                                    cmd, desc, getattr(adapter, "typed_command_prefix", "/"), **flags)
         try:
+            from approval.explanation import with_explanation
+            msg = with_explanation(adapter, ctx._status_chat_id, msg, approval_data.get("explanation"))
             # Mark as approval prompt: WeCom routes it through the control lane and Telegram pushes it
             # in "important" mode (#132516). Never ``notify`` — A2A reads that as the turn-final reply.
             metadata = {**(ctx._status_thread_metadata or {}), "is_approval_prompt": True}

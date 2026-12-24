@@ -216,6 +216,7 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
     # miss each other, both enqueue and the user gets duplicate prompts. A ``once`` releases the
     # followers to prompt for themselves; they re-coalesce behind whichever re-prompts first, so the
     # user still sees one prompt at a time (the answered leader is already off the queue).
+    explained = False
     while True:
         with _approval._lock:
             leader = None
@@ -224,12 +225,21 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
                                if e.owner is owner and e.identity == entry.identity
                                and list(e.data.get("pattern_keys") or []) == keys
                                and _same_answerers(e.authority, entry.authority)), None)
-            if leader is None:
+            if leader is None and explained:
                 _enqueue()
                 break
+        if leader is None:
+            # Not once it's queued, as /approve could then answer it before anyone has seen it
+            from approval.explanation import explain
+            entry.data["explanation"], ended = explain(session_key, payload)
+            if ended:
+                return {"resolved": True, "choice": "deny", "reason": None, "cancelled": ended}
+            explained = True
+            continue
         adopted = _await_coalesced_leader(session_key, leader, payload)
         if adopted is not None:
             return adopted
+        explained = False
 
     def _drop_entry(state: str) -> str | None:
         """Leave the queue and return the choice committed so far. Reading ``entry.result`` and
