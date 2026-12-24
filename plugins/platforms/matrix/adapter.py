@@ -15,6 +15,9 @@ Env vars (config.yaml ``matrix:`` keys alias several — env wins):
   MATRIX_MAX_MEDIA_BYTES, MATRIX_ROOM_IDENTITY_TTL_SECONDS; MATRIX_APPROVAL_REQUIRE_SENDER (default
   true), MATRIX_APPROVAL_TIMEOUT_SECONDS (default 300).
 
+The managed config.yaml can have ``matrix.master_keys`` ({"@user:server": <public master cross-signing
+key>}). It turns on ``e2ee_mode: required``, which only trusts the devices of the identities in it.
+
 Note: any room with <=2 joined members is auto-classified as a DM (see
 ``_resolve_room_identity``), regardless of ``m.direct`` account data or an explicit room name —
 clients auto-name DMs like "Alice & Bot", so name alone can't be trusted. A DM-classified room
@@ -660,7 +663,10 @@ class MatrixAdapter(BasePlatformAdapter):
         self._access_token: str = config.token or _get_scoped_secret("MATRIX_ACCESS_TOKEN", "").strip()
         self._user_id: str = config.extra.get("user_id", "") or _get_scoped_secret("MATRIX_USER_ID", "").strip()
         self._password: str = config.extra.get("password", "") or _get_scoped_secret("MATRIX_PASSWORD", "").strip()
-        self._e2ee_mode: str = _resolve_e2ee_mode(config.extra)
+        # Only from the managed config, as Hermes can write to its own config.yaml and .env
+        from hermes_cli.managed_scope import load_managed_config
+        self._master_keys: dict[str, str] = ((load_managed_config() or {}).get("matrix") or {}).get("master_keys") or {}
+        self._e2ee_mode: str = "required" if self._master_keys else _resolve_e2ee_mode(config.extra)
         self._encryption: bool = self._e2ee_mode != "off"
         self._device_id: str = config.extra.get("device_id", "") or _get_scoped_secret("MATRIX_DEVICE_ID", "").strip()
         self._device_id_unverified: bool = False
@@ -1028,6 +1034,7 @@ class MatrixAdapter(BasePlatformAdapter):
         try:
             from mautrix.crypto import OlmMachine
             from mautrix.crypto.store.asyncpg import PgCryptoStore
+            from mautrix.types import CrossSigningUsage
             from mautrix.util.async_db import Database
             if self._store_dir is None:
                 raise RuntimeError("Matrix E2EE store directory is not configured")
@@ -1061,8 +1068,23 @@ class MatrixAdapter(BasePlatformAdapter):
             olm.send_keys_min_trust = TrustState.UNVERIFIED
             if self._e2ee_mode == "required":
                 olm.share_keys_min_trust = olm.send_keys_min_trust = TrustState.CROSS_SIGNED_TOFU
-                decrypt, share = olm.decrypt_megolm_event, olm.share_group_session
-                update_devices = olm._process_fetched_keys
+                decrypt, update_devices = olm.decrypt_megolm_event, olm._process_fetched_keys
+                stored_identity = crypto_store.get_cross_signing_keys
+
+                async def get_cross_signing_keys(user_id: Any) -> Any:
+                    keys = await stored_identity(user_id)
+                    if master := keys.get(CrossSigningUsage.MASTER):
+                        # Mautrix trusts whichever key it saw first, which the server chose
+                        keys[CrossSigningUsage.MASTER] = master._replace(first=self._master_keys.get(user_id))
+                    return keys
+
+                async def why_untrusted(user_id: Any) -> str:
+                    if user_id not in self._master_keys:
+                        return "matrix.master_keys doesn't have their identity"
+                    master = (await get_cross_signing_keys(user_id)).get(CrossSigningUsage.MASTER)
+                    if master and master.key != master.first:
+                        return f"their identity is {master.key}, not the one in matrix.master_keys"
+                    return "it isn't from a verified device"
 
                 async def decrypt_megolm_event(evt: Any) -> Any:
                     event = await decrypt(evt)
@@ -1076,13 +1098,8 @@ class MatrixAdapter(BasePlatformAdapter):
                         # Whoever forwards a key can make up whose it is
                         event.refused = "its key was forwarded by another device"
                     elif event["mautrix"]["trust_state"] < TrustState.CROSS_SIGNED_TOFU:
-                        event.refused = "it isn't from a verified device"
+                        event.refused = await why_untrusted(evt.sender)
                     return event
-
-                async def share_group_session(room_id: Any, users: Any) -> None:
-                    # Being cross-signed only shows whose device it is, and the server can invite anyone
-                    readers = {client.mxid, *self._allowed_user_ids}
-                    await share(room_id, [user for user in users if user in readers])
 
                 async def process_fetched_keys(user_id: Any, *args: Any) -> Any:
                     devices = await update_devices(user_id, *args)
@@ -1093,10 +1110,12 @@ class MatrixAdapter(BasePlatformAdapter):
                 async def is_encrypted(room_id: Any) -> bool:
                     return True  # Whatever the server claims
 
+                crypto_store.get_cross_signing_keys = get_cross_signing_keys
                 olm.decrypt_megolm_event = decrypt_megolm_event
-                olm.share_group_session = share_group_session
                 olm._process_fetched_keys = process_fetched_keys
                 state_store.is_encrypted = is_encrypted
+                # The master keys may have changed, and the room keys so far went to the old ones' devices
+                await crypto_db.execute("DELETE FROM crypto_megolm_outbound_session")
             await olm.load()
             if not await self._verify_device_keys_on_server(client, olm):
                 return await self._abort_connect(api, crypto_db)
