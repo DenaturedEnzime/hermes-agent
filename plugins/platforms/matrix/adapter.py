@@ -1059,6 +1059,44 @@ class MatrixAdapter(BasePlatformAdapter):
             olm = OlmMachine(client, crypto_store, crypto_state)
             olm.share_keys_min_trust = TrustState.UNVERIFIED
             olm.send_keys_min_trust = TrustState.UNVERIFIED
+            if self._e2ee_mode == "required":
+                olm.share_keys_min_trust = olm.send_keys_min_trust = TrustState.CROSS_SIGNED_TOFU
+                decrypt, share = olm.decrypt_megolm_event, olm.share_group_session
+                update_devices = olm._process_fetched_keys
+
+                async def decrypt_megolm_event(evt: Any) -> Any:
+                    event = await decrypt(evt)
+                    session = await crypto_store.get_group_session(evt.room_id, evt.content.session_id)
+                    # An attribute because the server can put anything it likes in the event itself
+                    event.refused = None
+                    if evt.content.device_id == client.device_id:
+                        # They always count as trusted, even if someone else sends a copy
+                        event.refused = "it's a copy of one from Hermes"
+                    elif session.forwarding_chain:
+                        # Whoever forwards a key can make up whose it is
+                        event.refused = "its key was forwarded by another device"
+                    elif event["mautrix"]["trust_state"] < TrustState.CROSS_SIGNED_TOFU:
+                        event.refused = "it isn't from a verified device"
+                    return event
+
+                async def share_group_session(room_id: Any, users: Any) -> None:
+                    # Being cross-signed only shows whose device it is, and the server can invite anyone
+                    readers = {client.mxid, *self._allowed_user_ids}
+                    await share(room_id, [user for user in users if user in readers])
+
+                async def process_fetched_keys(user_id: Any, *args: Any) -> Any:
+                    devices = await update_devices(user_id, *args)
+                    # Otherwise a device verified after it signed in can't read replies for up to a week
+                    await olm.on_devices_changed(user_id)
+                    return devices
+
+                async def is_encrypted(room_id: Any) -> bool:
+                    return True  # Whatever the server claims
+
+                olm.decrypt_megolm_event = decrypt_megolm_event
+                olm.share_group_session = share_group_session
+                olm._process_fetched_keys = process_fetched_keys
+                state_store.is_encrypted = is_encrypted
             await olm.load()
             if not await self._verify_device_keys_on_server(client, olm):
                 return await self._abort_connect(api, crypto_db)
@@ -1858,6 +1896,9 @@ class MatrixAdapter(BasePlatformAdapter):
         logger.debug(
             "Matrix: callback fired — event %s from %s in %s", getattr(event, "event_id", "?"), sender, room_id)
         if self._is_self_sender(sender):
+            return
+        if self._e2ee_mode == "required" and (refused := getattr(event, "refused", "it isn't encrypted")):
+            logger.warning("Matrix: ignoring message from %s: %s", sender, refused)
             return
         # Bridge/system identities must never reach the pairing flow (echo loop once paired).
         # Ignore own messages (case-insensitive; also drops when our own user_id hasn't been resolved yet —
