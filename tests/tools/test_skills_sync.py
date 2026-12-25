@@ -17,7 +17,7 @@ from tools.skills_sync import (
     dir_hash,
     sync_skills,
 )
-from tools.skills_sync_bundled_ops import reset_bundled_skill
+from tools.skills_sync_bundled_ops import ensure_bundled_skill, reset_bundled_skill
 from tools.skills_sync_optional import restore_official_optional_skill
 
 
@@ -573,6 +573,46 @@ class TestSyncSkills:
             assert (skill_md.stat().st_ctime_ns, dest.stat().st_ctime_ns) == after
             assert _read_manifest()["old-skill"] == origin
             assert first["updated"] == second["updated"] == []
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+    def test_legacy_readonly_copy_still_gets_updated_and_relocated(self, tmp_path):
+        """A copy from before the fix may first be seen when the bundled skill has already changed."""
+        bundled = self._setup_bundled(tmp_path)
+        skills_dir = tmp_path / "user_skills"
+
+        def make_readonly(skill):
+            for path in (*skill.iterdir(), skill):
+                path.chmod(path.stat().st_mode & ~0o222)
+
+        with self._patches(bundled, skills_dir, skills_dir / ".bundled_manifest"):
+            sync_skills(quiet=True)
+            make_readonly(skills_dir / "old-skill")
+            (bundled / "old-skill" / "SKILL.md").write_text("# Updated")
+            assert sync_skills(quiet=True)["updated"] == ["old-skill"]
+            assert (skills_dir / "old-skill" / "SKILL.md").read_text() == "# Updated"
+            assert not (skills_dir / "old-skill.bak").exists()
+
+            make_readonly(skills_dir / "old-skill")
+            (bundled / "old-skill").rename(bundled / "category" / "old-skill")
+            assert sync_skills(quiet=True)["relocated"] == ["old-skill"]
+        assert not (skills_dir / "old-skill").exists()
+        for path in (moved := skills_dir / "category" / "old-skill", moved / "SKILL.md"):
+            assert path.stat().st_mode & stat.S_IWUSR
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+    def test_reinstalled_builtin_and_category_description_are_writable(self, tmp_path):
+        bundled = self._setup_bundled(tmp_path)
+        skills_dir = tmp_path / "user_skills"
+        for path in (*bundled.rglob("*"), bundled):
+            path.chmod(path.stat().st_mode & ~0o222)
+        with self._patches(bundled, skills_dir, skills_dir / ".bundled_manifest"), \
+                patch("tools.skill_usage._skills_dir", return_value=skills_dir), \
+                patch("tools.skills_hub._skills_dir", return_value=skills_dir):
+            sync_skills(quiet=True)
+            shutil.rmtree(skills_dir / "category" / "new-skill")
+            assert ensure_bundled_skill("new-skill")["action"] == "restored"
+        for path in (skills_dir, *skills_dir.rglob("*")):
+            assert path.stat().st_mode & stat.S_IWUSR, path
 
     @pytest.mark.skipif(os.name == "nt", reason="POSIX symlinks and permissions")
     @pytest.mark.parametrize("link_kind", ["skill", "category", "child"])
