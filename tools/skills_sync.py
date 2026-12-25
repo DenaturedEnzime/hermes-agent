@@ -300,6 +300,9 @@ def local_reference_additions(directory: Path, source: Path, origin_hash: str,
 
 def _move_dir(src: Path, dest: Path) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
+    # Renaming a read-only folder fails on macOS, and on Linux when its parent changes.
+    if not src.is_symlink() and not (mode := src.stat().st_mode) & stat.S_IWUSR:
+        src.chmod(stat.S_IMODE(mode) | stat.S_IWUSR)
     shutil.move(str(src), str(dest))
 
 
@@ -466,7 +469,7 @@ def _replace_skill_dir(skill_src: Path, dest: Path, local_references=()) -> None
     backup = dest.with_suffix(".bak")
     if backup.exists() or backup.is_symlink():  # may hold the user's only copy of something: never delete it
         raise OSError(f"{backup} already exists; move it aside to resume updates")
-    shutil.move(str(dest), str(backup))
+    _move_dir(dest, backup)
     try:
         _copy_dir(skill_src, dest)
         for rel in local_references:
@@ -531,7 +534,7 @@ def _seed_category_descriptions(bundled_dir: Path, only_dirs: Optional[set[Path]
             continue
         try:
             dest_desc.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(desc_md, dest_desc)
+            shutil.copyfile(desc_md, dest_desc)
         except OSError as e:
             logger.debug("Could not copy %s: %s", desc_md, e)
 
