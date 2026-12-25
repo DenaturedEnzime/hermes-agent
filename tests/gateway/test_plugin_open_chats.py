@@ -36,9 +36,10 @@ def _rows(authority, session_id):
     return authority.persistence.admissions.list(session_id=session_id, pending_only=False)
 
 
-async def _gateway(monkeypatch, *, allowed="42"):
-    """A single-profile gateway under the session authority; ``executed`` records each turn's text."""
-    from gateway.config import GatewayConfig, Platform, PlatformConfig
+async def _gateway(monkeypatch, *, allowed="42", adapter=None):
+    """A single-profile gateway under the session authority (on Discord unless given another
+    *adapter*); ``executed`` records each turn's text."""
+    from gateway.config import GatewayConfig, PlatformConfig
     from gateway.platforms.base import SendResult
     from gateway.run import GatewayRunner
     from gateway.session_authority import initialize_session_authority
@@ -47,13 +48,13 @@ async def _gateway(monkeypatch, *, allowed="42"):
 
     monkeypatch.setenv("DISCORD_ALLOWED_USERS", allowed)
     runner = GatewayRunner(GatewayConfig())
-    adapter = DiscordAdapter(PlatformConfig(enabled=True, token="fixture-token", typing_indicator=False))
+    adapter = adapter or DiscordAdapter(PlatformConfig(enabled=True, token="fixture-token", typing_indicator=False))
 
     async def send(chat_id, content, reply_to=None, metadata=None):
         return SendResult(success=True, message_id="sent")
     monkeypatch.setattr(adapter, "send", send)
     adapter.gateway_runner = runner
-    runner.adapters = {Platform.DISCORD: adapter}
+    runner.adapters = {adapter.platform: adapter}
     authority = await initialize_session_authority(runner, profile_id="default", instance_id="owner")
     runner._wire_adapter_handlers(adapter)
     executed = []
@@ -116,6 +117,32 @@ async def test_an_unlisted_chat_or_an_unauthorized_user_still_opens_nothing(monk
     for chat_id, user_id in (("43", "43"), ("42", "99")):
         source = adapter.build_source(chat_id=chat_id, chat_type="dm", user_id=user_id)
         assert runner.session_store.lookup_by_session_key(runner.session_store._generate_session_key(source)) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("entry", ["matrix:!listed:example.org", "matrix:!listed:example.org:$root"])
+async def test_an_unlisted_room_stays_closed_when_the_origin_names_a_listed_one_as_its_parent(monkeypatch, entry):
+    """The plugin supplies ``parent_chat_id`` itself, so it must not open a room its operator didn't list."""
+    from gateway.config import PlatformConfig
+    from hermes_constants import get_hermes_home
+    from plugins.platforms.matrix.adapter import MatrixAdapter
+
+    user, listed, unlisted = "@user:example.org", "!listed:example.org", "!unlisted:example.org"
+    monkeypatch.setenv("MATRIX_ALLOWED_USERS", user)
+    runner, adapter, _authority, executed = await _gateway(
+        monkeypatch, adapter=MatrixAdapter(PlatformConfig(enabled=True, token="fixture-token", typing_indicator=False)))
+    ctx, manager = _context(get_hermes_home(), [entry])
+    _publish(runner, manager)
+    origin = {"platform": "matrix", "chat_id": listed, "chat_type": "dm", "thread_id": "$root", "user_id": user}
+
+    claimed = {**origin, "chat_id": unlisted, "parent_chat_id": listed}
+    assert await asyncio.to_thread(ctx.inject_message, "elsewhere", origin=claimed) is False
+    source = adapter.build_source(chat_id=unlisted, chat_type="dm", thread_id="$root", user_id=user)
+    assert runner.session_store.lookup_by_session_key(runner.session_store._generate_session_key(source)) is None
+
+    # The same origin without the claim, in the room that is listed, opens.
+    assert await asyncio.to_thread(ctx.inject_message, "kickoff", origin=origin) is True
+    await async_wait_until(lambda: executed == ["kickoff"], timeout=10, what="the listed room's opening turn")
 
 
 @pytest.mark.asyncio
