@@ -91,16 +91,16 @@ def plugin_open_chats(home: Path, plugin_id: str) -> Any:
 
 def open_chat_listed(entries: Any, source: Any) -> bool:
     """Whether *entries* (``platform:chat_id[:thread_id]``, the cron delivery target form) list
-    *source*'s chat. As in ``profile_routes``, a chat matches directly or as the parent of a thread or
-    forum post; a chat entry covers each of its threads, a thread entry only that thread. Entries are
-    compared whole, so chat ids that contain ``:`` (Matrix rooms) match too."""
+    *source*'s chat; a chat entry covers each of its threads, a thread entry only that thread. Unlike
+    ``profile_routes``, ``parent_chat_id`` doesn't count: here it comes from the plugin's call, so
+    naming a listed parent would open any chat. Entries are compared whole, so chat ids that contain
+    ``:`` (Matrix rooms) match too."""
     if not isinstance(entries, list):
         return False
-    platform = source.platform.value
-    chats = [str(chat) for chat in (source.chat_id, source.parent_chat_id) if chat]
-    listed = {f"{platform}:{chat}" for chat in chats}
+    chat = f"{source.platform.value}:{source.chat_id}"
+    listed = {chat}
     if source.thread_id:
-        listed.update(f"{platform}:{chat}:{source.thread_id}" for chat in chats)
+        listed.add(f"{chat}:{source.thread_id}")
     for raw in entries:
         if isinstance(raw, str):
             prefix, _, rest = raw.strip().partition(":")

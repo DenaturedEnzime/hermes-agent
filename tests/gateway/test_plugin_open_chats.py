@@ -232,8 +232,9 @@ async def test_a_queued_opening_turn_replays_only_against_the_same_live_connecto
     (["telegram:-100123:17"], ("telegram", "-100123", None, None), False),
     (["Telegram:-100123"], ("telegram", "-100123", None, None), True),      # platform names ignore case
     (["discord:-100123"], ("telegram", "-100123", None, None), False),      # another platform's chat
-    (["discord:900"], ("discord", "555", "555", "900"), True),              # a forum post under a listed forum
-    (["discord:900:555"], ("discord", "555", "555", "900"), True),
+    (["discord:900"], ("discord", "555", "555", "900"), False),             # the plugin names the parent itself
+    (["discord:900:555"], ("discord", "555", "555", "900"), False),
+    (["discord:555"], ("discord", "555", "555", "900"), True),              # a forum post is listed by its own id
     (["matrix:!room:example.org"], ("matrix", "!room:example.org", None, None), True),  # ids with ':'
     (["telegram", "origin", "nope:-100123", "telegram:-1", 7], ("telegram", "-100123", None, None), False),
     ("telegram:-100123", ("telegram", "-100123", None, None), False),       # a bare string is not a list

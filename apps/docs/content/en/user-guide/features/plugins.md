@@ -1282,7 +1282,7 @@ plugins:
 Only grant gateway injection to plugins you trust. Hermes checks this host API permission, restricts it to existing session routes or new sessions in the plugin's own agent, and applies current authorisation, but Python plugins run in-process and this setting is not a sandbox.
 :::
 
-To let a plugin open a chat where nobody has written yet (a forum topic or thread the plugin's bot just created, for example), list the chat in the same entry:
+To let a plugin open a chat where nobody has written yet (a Telegram topic or Matrix thread the plugin's bot just created, for example), list the chat in the same entry:
 
 ```yaml
 plugins:
@@ -1294,7 +1294,8 @@ plugins:
         - telegram:-1001234567890:42   # or only this thread
 ```
 
-- Entries use the `platform:chat_id[:thread_id]` form of cron delivery targets. As in `profile_routes`, a chat matches directly or as the parent of a thread or forum post. A chat entry covers every thread in that chat; a thread entry covers that thread only. Anything else in the list is ignored.
+- Entries use the `platform:chat_id[:thread_id]` form of cron delivery targets. A chat entry covers every thread in that chat; a thread entry covers that thread only. Anything else in the list is ignored.
+- Only the origin's `chat_id` and `thread_id` are matched. Unlike in `profile_routes`, `parent_chat_id` is not, because the plugin supplies it. Discord threads and forum posts are chats of their own, so list each by its own ID: an entry for the channel or forum doesn't cover them.
 - For a listed chat with no committed turn, `inject_message(origin=...)` returns `True`. Hermes creates the chat's session the way a first inbound message creates it, then commits the plugin turn to its FIFO under the connector binding a human message there would record. The admission is marked `opened`. After a restart it replays only against the same live connector, like any other queued message. A listed chat whose connector can't provide that binding gets `False`, and nothing is created for it.
 - `open_chats` is only for a chat that never had a committed turn. After `/new`, the fresh session continues from its predecessor on the same route, for `session_key` and `origin` alike, so a listed chat is not "opened" again.
 - Once opened, the chat is an ordinary session. Human replies, later plugin turns and wakes continue it, and removing the entry afterwards doesn't close it.
