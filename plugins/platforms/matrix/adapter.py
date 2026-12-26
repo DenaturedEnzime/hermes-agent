@@ -85,7 +85,7 @@ from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
 from gateway.platforms.helpers import ThreadParticipationTracker, authorization_ready, hash_for_log
 from plugins.platforms.matrix.media_download import MatrixMediaTooLarge, download_mxc_capped, read_body_capped
 from plugins.platforms.matrix.adapter_html import (
-    CODE_RE, _latex_to_tokens, _pre_sanitize_matrix_markdown, _sanitize_matrix_html, outside_code)
+    CODE_RE, _latex_to_tokens, _pre_sanitize_matrix_markdown, _sanitize_matrix_html, code_and_rest, outside_code)
 from plugins.platforms.matrix.session_proxy import matrix_redaction_proxy
 from plugins.platforms.matrix.adapter_catch_up import CatchUpRateLimited, MatrixCatchUp, resolve_catch_up_window
 from plugins.platforms.matrix.reactions.redaction import schedule_reaction_redaction
@@ -1293,14 +1293,26 @@ class MatrixAdapter(BasePlatformAdapter):
         return [re.sub(r"(?<=\n```) (?=\(\d+/\d+\)\Z)", "\n", chunk)
                 for chunk in BasePlatformAdapter.truncate_message(content, max_length, len_fn)]
 
+    def _ea_keeps_formatting(self, content: str, chunks: list[str]) -> bool:
+        pages = [self._build_text_message_content(chunk).get("formatted_body") for chunk in chunks]
+        if not all(pages) or len(pages) == 1:
+            return all(pages)
+        if "````" in content:  # the splitter only knows three
+            return False
+        whole = self._markdown_to_html(self._inject_outbound_mention_links(content))
+        return code_and_rest([whole]) == code_and_rest(pages)
+
     async def send(
         self, chat_id: str, content: str, reply_to: Optional[str] = None,
         metadata: Optional[dict[str, Any]] = None) -> SendResult:
         if not content:
             return SendResult(success=True)
         last_event_id = None
-        for chunk in self.truncate_message(
-                self.format_message(content), self.max_message_length, len_fn=self.message_len_fn):
+        formatted = self.format_message(content)
+        chunks = self.truncate_message(formatted, self.max_message_length, len_fn=self.message_len_fn)
+        if (metadata or {}).get("_approvable") and not self._ea_keeps_formatting(formatted, chunks):
+            return SendResult(success=False, error="a command could look like the prompt", error_kind="bad_format")
+        for chunk in chunks:
             msg_content = self._build_text_message_content(chunk)
             self._apply_relation_metadata(msg_content, reply_to=reply_to, metadata=metadata)
             try:
