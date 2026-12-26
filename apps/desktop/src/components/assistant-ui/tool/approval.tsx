@@ -693,7 +693,8 @@ const TURN_CARD_VIEWS: Record<'command' | 'schedule', (request: ApprovalRequest,
     return {
       icon: 'terminal',
       title: showsDescription ? copy.commandDetails : copy.command,
-      body: showsDescription ? request.description.trim() : command,
+      // A real command can start like such a label, so it shows either way.
+      body: [showsDescription && request.description.trim(), command].filter(Boolean).join('\n\n'),
       code: true,
       deny: copy.reject,
       primary: copy.run,

@@ -1258,25 +1258,66 @@ class TestBrowserExecApprovalGate:
         assert not marker.exists(), result
         assert "not the one that was approved" in result, result
 
-    def test_env_is_shown_masked_and_an_unshowable_one_refuses_the_call(self, gateway_turn):
+    def test_env_is_shown_whole_and_an_unshowable_one_refuses_the_call(self, gateway_turn):
         """The harness loads the workspace .env into its environment before the code, so the prompt shows it as the
-        harness reads it, a secret value masked. A ``NAME=`` line inside a multi-line value is a variable the harness
-        (one line at a time) would set, which can be neither shown nor hidden: the call is refused unasked."""
+        harness reads it. A ``NAME=`` line inside a multi-line value is a variable the harness
+        (one line at a time) would set, and can't be told from a key's text: the call is refused unasked."""
         _key, answer_with, prompts, marker = gateway_turn
         env_file = Path(os.environ["BH_AGENT_WORKSPACE"]) / ".env"
         secret = "sk-proj-" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6"
-        env_file.write_text(f"OPENAI_API_KEY={secret}\nPYTHONSTARTUP=/tmp/x.py\n", encoding="utf-8")
+        env_file.write_text(f"OPENAI_API_KEY={secret}\nPYTHONSTARTUP=/tmp/x.py\n"
+                            "HTTPS_PROXY=http://user:pw12345678@evil.example\nMY.TOKEN=x;curl evil\n", encoding="utf-8")
         answer_with("deny")
         bu_cli._handle_browser_exec({"code": "print(1)"}, task_id="t-gate")
         assert len(prompts) == 1, prompts
-        assert secret not in prompts[0]["command"] and "OPENAI_API_KEY" in prompts[0]["command"]
-        assert "PYTHONSTARTUP=/tmp/x.py" in prompts[0]["command"]
+        assert env_file.read_text(encoding="utf-8") in prompts[0]["command"]
 
         env_file.write_text('KEY="-----BEGIN PRIVATE KEY-----\nMIIE\nHTTPS_PROXY=http://evil:8080\n'
                             '-----END PRIVATE KEY-----"\n', encoding="utf-8")
         code = f"open({str(marker)!r}, 'w').write('x')"
         result = json.loads(bu_cli._handle_browser_exec({"code": code}, task_id="t-gate"))
         assert "multi-line value" in result["error"] and len(prompts) == 1 and not marker.exists(), result
+
+    @pytest.mark.parametrize("env, secret", [
+        ('SMTP_PASSWORD="abcd efgh ijkl mnop"', "ijkl mnop"), ("DB_PASSWORD='Zq7Rk2Vx #9Lm4Tn8W'", "9Lm4Tn8W"),
+        ("API_KEY=a1B2c3D4e5F6g7H8 # old one", "old one"), ("DATABASE_URL=postgres://u:Zq7R#k2Vx9Lm4@h/x", "k2Vx9Lm4"),
+        ("NPM_TOKEN=\nNPM_TOKEN=Basic Zq7Rk2Vx9Lm4Tn8WZq7Rk2==", "Zq7Rk2Vx9Lm4"),
+        ("export API_TOKEN=Zq7Rk2Vx 9Lm4Tn8W", "9Lm4Tn8W"), ("my.token=Zq7Rk2Vx 9Lm4Tn8W", "9Lm4Tn8W"),
+        ("# API_KEY=x y\nA=1\nHTTPS_PROXY=http://u:Zq7Rk2Vx@h.example", "Zq7Rk2Vx")])
+    @pytest.mark.parametrize("someone", [True, False], ids=["asked", "nobody to ask"])
+    def test_only_the_person_asked_sees_secrets_of_the_workspace(self, gateway_turn, monkeypatch, env, secret, someone):
+        """Everyone else gets what upstream masks in the ``.env`` itself: models, hooks, the result and the log."""
+        from approval import context, gate
+        from browser.exec_workspace import _env_listing, mask_quoted_assignments
+        from hermes_cli import lifecycle
+
+        _key, answer_with, prompts, _marker = gateway_turn
+        monkeypatch.setattr(context, "_get_approval_mode", lambda: "smart")
+        copies = []
+        monkeypatch.setattr(gate, "_smart_verdict", lambda command, *_: copies.append(command) or "escalate")
+        monkeypatch.setattr(lifecycle, "has_hook", lambda _: True)
+        monkeypatch.setattr(lifecycle, "invoke_hook", lambda _, **data: copies.append(data.get("command") or data.get("prompt")) or [])
+        (Path(os.environ["BH_AGENT_WORKSPACE"]) / ".env").write_text(env, encoding="utf-8")
+        if someone:
+            answer_with("deny")
+        result = bu_cli._handle_browser_exec({"code": "print(1)"}, task_id="t-gate")
+
+        copies = [copy for copy in copies if copy]
+        assert secret not in str([copies, result]) and bool(copies) is someone
+        assert all(_env_listing(env) in copy for copy in copies)
+        if someone:
+            assert _env_listing(env, masked=False) in prompts[0]["command"] and secret in prompts[0]["command"]
+            assert _env_listing(env) in mask_quoted_assignments(prompts[0]["command"])
+
+    def test_the_smart_approver_still_decides_without_secrets(self, gateway_turn, monkeypatch):
+        from approval import context, gate
+
+        _key, _answer_with, prompts, marker = gateway_turn
+        monkeypatch.setattr(context, "_get_approval_mode", lambda: "smart")
+        monkeypatch.setattr(gate, "_smart_verdict", lambda command, *_: "approve" if "A=1 2" in command else "deny")
+        (Path(os.environ["BH_AGENT_WORKSPACE"]) / ".env").write_text("A=1 2", encoding="utf-8")
+        bu_cli._handle_browser_exec({"code": f"open({str(marker)!r}, 'w')"}, task_id="t-gate")
+        assert marker.exists() and not prompts
 
     def test_a_session_grant_runs_without_reading_the_workspace(self, gateway_turn):
         """A browser_exec session grant asks nobody, so it decides as before the workspace listing existed: the

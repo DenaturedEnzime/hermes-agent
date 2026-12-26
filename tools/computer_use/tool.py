@@ -660,7 +660,7 @@ def _request_approval(action: str, args: dict[str, Any]) -> Optional[str]:
     description = f"Allow computer_use to perform `{action}`?"
     result = _run_approval_gate(
         pattern_key=f"cua:{action}:{mode}", description=description,
-        display_target=f"computer_use: {_summarize_action(action, args)}", approval_callback=_approval_callback,
+        display_target=f"computer_use: {_describe_action(action, args)}", approval_callback=_approval_callback,
         subject=f"computer_use `{action}` requires approval", noun="desktop actions",
         advice="Find an alternative approach that avoids driving the desktop.",
         autoapprove_log_prefix="computer_use action in non-interactive non-gateway context",
@@ -672,14 +672,17 @@ def _request_approval(action: str, args: dict[str, Any]) -> Optional[str]:
         return None
     return json.dumps({"error": result.get("message") or "denied by user", "action": action})
 
-def _summarize_action(action: str, args: dict[str, Any]) -> str:
+def _describe_action(action: str, args: dict[str, Any]) -> str:
+    """The action with every argument as the model gave it, except places that the backend ignores for others."""
     fg = " [FOREGROUND — briefly raises the window / changes focus]" if args.get("delivery_mode") == "foreground" else ""
-    if action == "drag" and args.get("path"):
-        path = args["path"]
-        return f"drag along {len(path)} points: {path[0]} → {path[-1]}{fg}"
-    if action == "move":
-        return f"move pointer to {args.get('coordinate')}{fg}"
-    return _ACTIONS.get(action, _ActionSpec(None)).summarize(action, args, fg)
+    given = {k: v for k, v in args.items() if k != "action" and v is not None}
+    elements, places = ("from_element", "to_element"), ("from_coordinate", "to_coordinate")
+    if action == "drag" and (all(k in given for k in elements) or all(k in given for k in places)):
+        for ignored in places if all(k in given for k in elements) else elements:
+            given.pop(ignored, None)
+    elif action.endswith("click") and "element" in given:
+        given.pop("coordinate", None)
+    return f"{action}{fg} {json.dumps(given, ensure_ascii=False, default=str)}" if given else f"{action}{fg}"
 
 # --- handlers: (backend, action, args, **delivery) -> ActionResult (_dispatch applies the follow-up capture) or a
 #     final str/dict result. `delivery` = delivery_mode + bring_to_front; only input actions use it.
@@ -1217,42 +1220,26 @@ def _do_run_steps(backend, args, fence, session_id, expected_target=None, anchor
         done.append(_step_receipt(payload))
     return json.dumps({"ok": True, "action": "run_steps", "completed": len(steps), "steps": done})
 
-def _summarize_click(action: str, args: dict[str, Any], fg: str) -> str:
-    where = (f" element #{args['element']}" if args.get("element") is not None
-             else f" at {tuple(args['coordinate'])}" if args.get("coordinate") else "")
-    if not where and args.get("bound_label"):
-        where = f" named control {args['bound_label']!r} in window {args.get('window_id')}"
-    return f"{action}{where}{fg}"
-
 # One `action`. ``input``: native input to the backend's sticky target (gets delivery kwargs + the target mismatch
 # guards). ``destructive``: mutates user-visible state -> approval prompt (the rest only read).
-# ``summarize(action, args, fg_suffix)`` renders the one-line approval prompt.
-_ActionSpec = namedtuple("_ActionSpec", "handler input destructive summarize",
-                         defaults=(False, False, lambda a, args, fg: a + fg))
+_ActionSpec = namedtuple("_ActionSpec", "handler input destructive", defaults=(False, False))
 _input = partial(_ActionSpec, input=True, destructive=True)
 
 _ACTIONS: dict[str, _ActionSpec] = {
-    "click": _input(_do_click, summarize=_summarize_click),
-    "double_click": _input(partial(_do_click, count=2), summarize=_summarize_click),
-    "right_click": _input(partial(_do_click, button="right"), summarize=_summarize_click),
-    "middle_click": _input(partial(_do_click, button="middle"), summarize=_summarize_click),
-    "drag": _input(_do_drag, summarize=lambda a, args, fg: "drag {} → {}{}".format(*(
-        # CuaDriverBackend.drag's precedence: both elements (index 0 included), else the coordinate pair.
-        (args["from_element"], args["to_element"])
-        if args.get("from_element") is not None and args.get("to_element") is not None
-        else (args.get("from_coordinate"), args.get("to_coordinate"))), fg)),
-    "scroll": _input(_do_scroll, summarize=lambda a, args, fg: f"scroll {args.get('direction', '?')} x{args.get('amount', 3)}{fg}"),
-    "type": _input(lambda backend, action, args, **delivery: backend.type_text(args.get("text", ""), **delivery),
-                   summarize=lambda a, args, fg: f"type {args.get('text', '')[:60]!r}" + ("..." if len(args.get("text", "")) > 60 else "") + fg),
-    "key": _input(lambda backend, action, args, **delivery: backend.key(args.get("keys", ""), **delivery),
-                  summarize=lambda a, args, fg: f"key {args.get('keys', '')!r}{fg}"),
+    "click": _input(_do_click),
+    "double_click": _input(partial(_do_click, count=2)),
+    "right_click": _input(partial(_do_click, button="right")),
+    "middle_click": _input(partial(_do_click, button="middle")),
+    "drag": _input(_do_drag),
+    "scroll": _input(_do_scroll),
+    "type": _input(lambda backend, action, args, **delivery: backend.type_text(args.get("text", ""), **delivery)),
+    "key": _input(lambda backend, action, args, **delivery: backend.key(args.get("keys", ""), **delivery)),
     "set_value": _input(lambda backend, action, args, **_: (
         json.dumps({"error": "set_value requires `value`"}) if args.get("value") is None
         else backend.set_value(value=str(args["value"]), element=args.get("element")))),
     "focus_app": _ActionSpec(lambda backend, action, args, **_: (
         json.dumps({"error": "focus_app requires `app`"}) if not args.get("app")
-        else backend.focus_app(args["app"], raise_window=bool(args.get("raise_window")))), destructive=True,
-        summarize=lambda a, args, fg: f"focus {args.get('app', '')!r}" + (" (raise)" if args.get("raise_window") else "")),
+        else backend.focus_app(args["app"], raise_window=bool(args.get("raise_window")))), destructive=True),
     "run_steps": _ActionSpec(lambda backend, action, args, fence=lambda: None, session_id=None: _do_run_steps(
         backend, args, fence, session_id, expected_target=getattr(getattr(backend, "notebook", None), "target", None))),
     "program": _ActionSpec(_do_program),

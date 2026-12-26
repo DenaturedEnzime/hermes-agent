@@ -45,8 +45,8 @@ def safe_target(target: str | None) -> str:
     """The redacted, single-line, bounded form of *target*. Redaction runs before the cut, so a credential
     split at the boundary cannot leave a raw prefix behind."""
     # Lazy: approval.gate imports this module at top, and the redactor is only needed once a chat opts in.
-    from agent.redact import redact_approval_display
-    return " ".join(redact_approval_display(target or "", force=True).split())[:_TARGET_MAX]
+    from agent.redact import mask_approval_copy
+    return " ".join(mask_approval_copy(target or "", force=True).split())[:_TARGET_MAX]
 
 
 def enable(session_key: str) -> bool:

@@ -412,9 +412,10 @@ def _consent_error(server_name: str, args: dict) -> Optional[str]:
         from approval.prompt import request_elicitation_consent
         answer = request_elicitation_consent(
             f"Subscribe to MCP event '{args['name']}' from server '{server_name}'? Each event starts an "
-            f"unattended agent run that follows the instructions below and sends its result to {target}.",
+            f"unattended agent run that follows the instructions below and sends its result to {target}.\n\n"
             f"Instructions: {args.get('instructions') or 'Summarize what happened.'}\n"
-            f"Arguments: {json.dumps(args.get('arguments') or {})[:500]}",
+            f"Arguments: {json.dumps(args.get('arguments') or {}, ensure_ascii=False)}",
+            f"MCP server '{server_name}' would start runs whenever it sends this event.",
             surface=f"mcp-events/{server_name}", title=f"MCP server '{server_name}' event subscription")
     except Exception as exc:
         logger.error("MCP events: approval check failed for %s: %s", server_name, exc, exc_info=True)

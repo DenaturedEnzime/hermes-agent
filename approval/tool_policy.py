@@ -39,7 +39,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
 
-from agent.redact import redact_approval_display
+from agent.redact import mask_approval_copy
 from approval.gate import _run_approval_gate
 from approval import context as approval_context
 from hermes_cli.config_read_errors import FailedConfigRead
@@ -229,7 +229,7 @@ def _evaluate_or_unavailable(tool_name: str, args: Any) -> tuple[str | None, lis
 def explain_tool_call(tool_name: str, args: Any) -> dict:
     """Dry-run preview of the decision for one call: never prompts, persists or runs anything.
     An unusable policy previews as ``deny`` with the reason, exactly as the runtime would block.
-    ``invocation`` is the call as an approval prompt would show it (redacted, truncated)."""
+    ``invocation`` is the call with its secrets masked, truncated."""
     invocation = _display_invocation(tool_name, args)
     try:
         verb, deciding, matched = _evaluate_or_unavailable(tool_name, args)
@@ -256,9 +256,13 @@ def _invocation_digest(tool_name: str, args: Any) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
 
 
+def _invocation(tool_name: str, args: Any) -> str:
+    return f"{tool_name} {json.dumps(args, sort_keys=True, ensure_ascii=False, default=str)}"
+
+
 def _display_invocation(tool_name: str, args: Any) -> str:
     # Redact the whole serialization first: a cut through a secret leaves a fragment the patterns miss.
-    shown = redact_approval_display(json.dumps(args, sort_keys=True, ensure_ascii=False, default=str), force=True)
+    shown = mask_approval_copy(json.dumps(args, sort_keys=True, ensure_ascii=False, default=str), force=True)
     if len(shown) > _DISPLAY_ARGS_CHARS:
         shown = shown[:_DISPLAY_ARGS_CHARS] + f"… ({len(shown)} chars)"
     return f"{tool_name} {shown}"
@@ -275,7 +279,7 @@ def _ask(tool_name: str, args: Any, approval_callback, rules: str) -> str | None
     description = f"approvals.tools rule {rules} asks before this call; approving covers only these exact arguments"
     result = _run_approval_gate(
         pattern_key=f"tool_policy:{tool_name}:{_invocation_digest(tool_name, args)}",
-        description=description, display_target=_display_invocation(tool_name, args),
+        description=description, display_target=_invocation(tool_name, args),
         approval_callback=approval_callback, subject=f"Tool '{tool_name}' requires approval ({description})",
         advice="Find an alternative approach.", require_human=True,
         autoapprove_log_prefix=f"approvals.tools ask for '{tool_name}'",

@@ -385,12 +385,13 @@ async def card_shows_whole_command(adapter: Any, chat_id: str, session_key: str,
 
 
 def send_cannot_prove_whole(adapter: Any, chat_id: str, content: str) -> bool:
-    """True when ``adapter.send(chat_id, content)`` can lose the tail and still report success."""
+    """True when ``adapter.send(chat_id, content)`` would flood the chat, or can lose the tail and still report success."""
     # ``send`` reports success even when a chunk cap (Discord's, Telegram's) swapped the tail for a notice;
     # count chunks in the chat's own units (Telegram splits by UTF-16) so the count matches ``send``.
-    cap = getattr(adapter, "MAX_SPLIT_MESSAGES", 0)
-    if cap and len(adapter.truncate_message(adapter.format_message(content), adapter.MAX_MESSAGE_LENGTH,
-                                            len_fn=adapter.message_len_fn_for_chat(chat_id))) > cap:
+    cap = getattr(adapter, "MAX_SPLIT_MESSAGES", 0) or getattr(adapter, "_EA_MAX_MESSAGES", 0)
+    if cap and (len(content) > cap * adapter.max_message_length_for_chat(chat_id) or len(adapter.truncate_message(
+            adapter.format_message(content), adapter.max_message_length_for_chat(chat_id),
+            len_fn=adapter.message_len_fn_for_chat(chat_id))) > cap):
         return True
     # A send that cannot report a lost chunk (the relay: its connector splits, and the wire result has no
     # partial field) proves delivery only when the content fits one message.
@@ -401,15 +402,20 @@ def send_cannot_prove_whole(adapter: Any, chat_id: str, content: str) -> bool:
 async def send_full_command(adapter: Any, chat_id: str, command: str, metadata: Optional[dict]) -> bool:
     """Send the whole command as a fenced block (the adapter's ``send`` splits it to fit) before a
     card whose preview is truncated. False when it cannot be shown verbatim and whole, or a chunk failed."""
-    if "```" in command:  # it would close the fence early and the rest would render as markdown
+    fence = code_fence(command)
+    content = f"{fence}\n{command}\n{fence}"
+    # A fence in it would end the block, unless a longer one holds it, which a split into several messages breaks
+    held = len(fence) > 3 and adapter._EA_HOLDS_LONG_FENCES and adapter.message_len_fn_for_chat(chat_id)(
+        adapter.format_message(content)) <= adapter.max_message_length_for_chat(chat_id)
+    if len(fence) > 3 and not held:
         if not is_schedule_kind():  # a command is copied and compared by the character: never altered
             return False
         # A job is prose, often with a fenced example. Most formatters and the splitter know only the ``` fence,
         # not a longer one, so its own runs are split by an invisible U+200C (WhatsApp strips U+200B).
         command = re.sub(r"`{3,}", lambda run: "\u200c".join(run.group()), command)
-    content = f"```\n{command}\n```"
+        content = f"```\n{command}\n```"
     # More fences than ours once formatted: this platform dropped the split, so the block would close early.
-    if adapter.format_message(content).count("```") > 2 or send_cannot_prove_whole(adapter, chat_id, content):
+    if not held and adapter.format_message(content).count("```") > 2 or send_cannot_prove_whole(adapter, chat_id, content):
         return False
     # A mid-turn send: unmarked, a stream-is-the-message adapter seals the live response with it.
     result = await adapter.send(chat_id, content, metadata={**(metadata or {}), "_interim_send": True})

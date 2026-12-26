@@ -21,7 +21,7 @@ def prompt_dangerous_approval(command: str, description: str, timeout_seconds: i
                               allow_permanent: bool = True, approval_callback=None,
                               *, allow_session: bool = True, smart_denied: bool = False,
                               title: str | None = None, why: str | None = None, kind: str = "command",
-                              jobs: list | None = None) -> str:
+                              jobs: list | None = None, masked_command: str | None = None) -> str:
     """Prompt the user to approve a dangerous command (CLI only).
 
     allow_permanent=False hides [a]lways. allow_session=False hides
@@ -54,10 +54,10 @@ def prompt_dangerous_approval(command: str, description: str, timeout_seconds: i
     # Everything below is a human prompt (callback panel or input() fallback, both bounded by the approval deadline):
     # record it as human-wait time so the concurrent batch deadline excludes it.
     # See #79719.
-    with human_input_request("approval", prompt=command) as human, human_wait_window():
+    with human_input_request("approval", prompt=masked_command or command) as human, human_wait_window():
         human.outcome = choice = _ask_human(command, description, timeout_seconds, allow_permanent,
                                             approval_callback, allow_session, smart_denied, title=title, why=why,
-                                            kind=kind, jobs=jobs)
+                                            kind=kind, jobs=jobs, masked_command=masked_command)
         return choice
 
 
@@ -119,9 +119,8 @@ def callback_accepts(callback, keyword: str) -> bool:
 
 def _ask_human(command: str, description: str, timeout_seconds: int, allow_permanent: bool,
                approval_callback, allow_session: bool, smart_denied: bool, title: str | None = None,
-               why: str | None = None, kind: str = "command", jobs: list | None = None) -> str:
-    # Redact before any user-visible rendering; the original `command` still executes after approval. Same redactor as
-    # memory/log sanitization so tokens mask consistently across surfaces.
+               why: str | None = None, kind: str = "command", jobs: list | None = None,
+               masked_command: str | None = None) -> str:
     from agent.redact import redact_approval_display
     display_command = redact_approval_display(command)
     display_description = redact_approval_display(description)
@@ -159,7 +158,7 @@ def _ask_human(command: str, description: str, timeout_seconds: int, allow_perma
         if get_app_or_none() is not None:
             logger.warning("Dangerous-command approval requested on a thread with no "
                            "approval callback while prompt_toolkit is active; failing closed "
-                           "to avoid stdin deadlock. command=%r description=%r", command, description)
+                           "to avoid stdin deadlock. command=%r description=%r", masked_command or command, description)
             return Unanswered("no approval callback is registered on this thread while prompt_toolkit owns "
                               "the terminal, so the prompt could not be shown")
     except Exception:
@@ -173,6 +172,8 @@ def _ask_human(command: str, description: str, timeout_seconds: int, allow_perma
         prompt_key, menu_key = f"approval.prompt_{shape}", f"approval.choose_{shape}"
         header = title or t(f'approval.{_HEADER_KEYS.get(kind, "dangerous")}_header',
                             description=display_description)
+        if title:
+            header += f"\n  {display_description}"
         why_line = f"\n      {redact_approval_display(why)}" if why else ""
         # A schedule card's command is a synthetic ``<cronjob_manage> ...`` string; its header carries the job.
         body = "" if kind in ("schedule", "schedule_edit") else f"\n      {display_command}"
@@ -217,7 +218,8 @@ def _attempt(name: str, choice, failure, fallback) -> dict:
 
 def _present_with_selected_transport(*, command: str, description: str, pattern_key: str,
                                      pattern_keys: list[str], session_key: str, surface: str,
-                                     allow_session: bool, allow_permanent: bool) -> dict:
+                                     allow_session: bool, allow_permanent: bool,
+                                     masked_command: str | None = None) -> dict:
     """Present through an explicitly selected plugin transport, if any. A selected
     transport replaces every built-in prompt surface; detection, allowed scopes,
     persistence, timeout, and final authorization stay host-owned. A failed
@@ -254,13 +256,13 @@ def _present_with_selected_transport(*, command: str, description: str, pattern_
         logger.warning("Could not build redacted plugin approval request")
         return _attempt(name, "deny", "error", None)
     hook_kwargs = dict(
-        command=request.command, description=request.description, pattern_key=pattern_key,
+        command=masked_command or request.command, description=request.description, pattern_key=pattern_key,
         pattern_keys=list(pattern_keys), session_key=session_key, surface=f"transport:{name}",
         request_id=request.request_id, request_digest=request.digest,
     )
     _ctx._fire_approval_hook("pre_approval_request", **hook_kwargs)
     from approval.human_input_hooks import human_input_request
-    with human_input_request("approval", prompt=request.command, session_key=session_key) as human, \
+    with human_input_request("approval", prompt=hook_kwargs["command"], session_key=session_key) as human, \
             human_wait_window(session_key):
         result = invoke_approval_transport(
             registered.present, request, timeout_seconds=timeout_seconds,

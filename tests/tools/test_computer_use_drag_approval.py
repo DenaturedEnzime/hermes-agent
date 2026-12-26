@@ -1,5 +1,7 @@
 """The drag a person approves is the drag the cua-driver backend sends: element 0 is a real element, and a mixed
 element/coordinate pair is delivered by coordinates (``CuaDriverBackend.drag`` uses elements only when both are set)."""
+import json
+
 import pytest
 
 from tools.computer_use import tool
@@ -54,4 +56,5 @@ def test_approval_names_the_endpoints_the_backend_sends(args, batched, monkeypat
     assert tool_name == "drag"
     endpoints = ((sent["from_element"], sent["to_element"]) if "from_element" in sent
                  else ([sent["from_x"], sent["from_y"]], [sent["to_x"], sent["to_y"]]))
-    assert shown == [f"computer_use: drag {endpoints[0]} → {endpoints[1]}"]
+    [prompt] = shown
+    assert list(json.loads(prompt.removeprefix("computer_use: drag ")).values()) == list(endpoints)

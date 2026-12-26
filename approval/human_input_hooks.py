@@ -28,8 +28,8 @@ class HumanInputRequest:
 
 def _redacted(text: str) -> str:
     try:
-        from agent.redact import redact_approval_display
-        return redact_approval_display(text, force=True)
+        from agent.redact import mask_approval_copy
+        return mask_approval_copy(text, force=True)
     except Exception:
         logger.debug("human-input hook prompt redaction failed", exc_info=True)
         return ""  # never fall back to the raw text

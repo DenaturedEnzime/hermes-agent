@@ -16,7 +16,7 @@ _WHY = ("Asked because approvals are set to Manual and no saved approval for thi
         "This profile's saved rule `chmod 777 <b>build*` does not match this exact command.")
 
 
-def test_card_and_text_prompt_carry_the_redacted_why_line_after_the_reason():
+def test_card_and_text_prompt_carry_the_whole_why_line_after_the_reason():
     async def exercise():
         for card_success in (True, False):
             sent = []
@@ -41,7 +41,7 @@ def test_card_and_text_prompt_carry_the_redacted_why_line_after_the_reason():
             await asyncio.to_thread(TurnRunner(SimpleNamespace(), ctx)._approval_notify_sync, approval)
             assert len(sent) == (1 if card_success else 2)
             for text in sent:
-                assert _FAKE_GHP not in text
+                assert _FAKE_GHP in text
                 assert text.index("world-writable permissions") < text.index("Asked because approvals are set to Manual")
             assert approval["why"].endswith(_FAKE_GHP)  # the payload itself is not rewritten
 

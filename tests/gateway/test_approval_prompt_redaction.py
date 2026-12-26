@@ -1,20 +1,13 @@
-"""Regression test for approval prompt credential redaction (issue #48456).
-
-When a flagged command contains a credential-shaped value, the gateway approval
-prompt must redact the credential from the command text before sending it to
-the chat platform. Without this fix, the raw command (with the credential in
-plaintext) is sent verbatim to Telegram/Discord/etc.
-
-The redaction is wired through the module-level ``_redact_approval_command``
-seam. These tests bind that seam -- the production wiring -- not just the
-underlying ``redact_sensitive_text`` helper, so they fail if the redaction
-call is removed from either approval path.
+"""An approval prompt's command goes through the module-level ``_redact_approval_command`` seam.
 
 Credential fixtures are built at runtime from a benign prefix + a run of
 ``X`` characters (the same trick tests/agent/test_redact.py uses): they match
 the redactor regexes so the assertions stay meaningful, but contain no real
 or real-looking key, so secret scanners do not flag this file.
 """
+
+import asyncio
+from types import SimpleNamespace
 
 from gateway.run import _redact_approval_command
 
@@ -24,24 +17,18 @@ _FAKE_GHP = "ghp_" + "X" * 36
 
 
 class TestRedactApprovalCommand:
-    """Contract for the approval-prompt redaction seam used by the gateway."""
+    """Contract for the approval-prompt seam used by the gateway."""
 
-
-    def test_forces_redaction_even_when_disabled(self, monkeypatch):
-        """force=True must redact even if security.redact_secrets is off -- the
-        approval prompt is a hard secret-egress boundary regardless of config."""
+    def test_shows_what_looks_like_a_secret(self):
         raw = "curl -H 'Authorization: token " + _FAKE_GHP + "' https://api.github.com"
-        # With redaction globally disabled, the seam must STILL redact (force=True).
-        monkeypatch.setattr("agent.redact._REDACT_ENABLED", False, raising=False)
-        out = _redact_approval_command(raw)
-        assert _FAKE_GHP not in out
+        assert _redact_approval_command(raw) == raw
 
 
 class TestApprovalCommandWiring:
-    """The chat-platform approval notify (TurnRunner._approval_notify_sync) must send the REDACTED
+    """The chat-platform approval notify (TurnRunner._approval_notify_sync) must send the whole
     command on both the card and the text fallback, without mutating the approval payload."""
 
-    def test_chat_platform_path_redacts_before_send(self):
+    def test_chat_platform_path_sends_the_whole_command(self):
         import asyncio
         from types import SimpleNamespace
         from gateway.run_turn_runner import TurnRunner
@@ -70,7 +57,7 @@ class TestApprovalCommandWiring:
                 approval = {'command': raw, 'description': 'fixture'}
                 await asyncio.to_thread(turn._approval_notify_sync, approval)
                 assert len(sent) == (1 if card_success else 2)
-                assert all(_FAKE_GHP not in text and 'curl' in text for text in sent)
+                assert all(raw in text for text in sent)
                 assert approval['command'] == raw
 
         asyncio.run(exercise())
@@ -98,3 +85,29 @@ class TestApprovalTextFallbackContract:
         assert "5 minutes" in text
         for step in ("`/approve`", "`/approve session`", "`/approve always`", "`/deny`"):
             assert step in text
+
+
+def test_copies_of_a_prompt_use_its_masked_command(monkeypatch):
+    """Masking the shown one again would miss parts that only the ``.env`` it came from gives away."""
+    from approval import gate
+    from gateway import run_turn_runner_approval_settle as settle, session_prompt_hooks as hooks
+    from gateway.platforms.api_server_run_idempotency import _encode_status
+
+    data = {"request_id": "r1", "command": "SMTP_PASSWORD=abcd efgh ijkl", "masked_command": "SMTP_PASSWORD=***"}
+    copies = [_encode_status({"approval": data})]
+
+    monkeypatch.setattr(hooks, "_enqueue", lambda _hook, _authority, payload: copies.append(str(payload)))
+    table = hooks.PromptTable()
+    table["r1"] = ("route", {"kind": "approval", "command": data["command"]})
+    hooks.control_opened(None, "s", SimpleNamespace(pending=table), "r1", data["masked_command"])
+
+    async def edit(_chat, _message, text, **_):
+        copies.append(text)
+        return SimpleNamespace(success=True)
+
+    monkeypatch.setattr(gate, "register_gateway_settle", lambda _key, _id, notice: notice("timeout"))
+    context = SimpleNamespace(session_key="k", _status_chat_id="c", _status_thread_metadata=None, _status_adapter=SimpleNamespace(
+        edit_message=edit, max_message_length_for_chat=lambda _: 4096, message_len_fn_for_chat=lambda _: len))
+    settle.register_timeout_notice(
+        SimpleNamespace(_ctx=context, _schedule=lambda sending, _: asyncio.run(sending)), data, command=data["command"], card_message_id="m1")
+    assert len(copies) == 3 and not any("ijkl" in copy for copy in copies)
