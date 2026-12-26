@@ -37,7 +37,7 @@ def test_sudo_request_preserves_command_without_leaking_prompt_context(monkeypat
         "sudo second-command --keep-final-argument"
     )
     expected = _redact_approval_command(command)
-    assert expected != command
+    assert expected == command
     frames, replays = [], []
 
     def refuse(frame):

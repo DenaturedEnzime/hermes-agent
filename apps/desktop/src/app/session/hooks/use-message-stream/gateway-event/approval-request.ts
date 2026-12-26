@@ -20,6 +20,9 @@ import { declineIfSessionStopped, type Handler, markNeedsInput, str } from './se
 /** JSON-RPC "invalid params". */
 const JSON_RPC_INVALID_PARAMS = -32602
 
+/** Characters that every system shows in a notification. */
+const NOTIFICATION_FITS = 80
+
 /** The `approval` server request: a command, folder or site card parked for its session. */
 export const approval: Handler = ctx => {
   const { request, sessionId } = ctx
@@ -73,12 +76,20 @@ export const approval: Handler = ctx => {
   if (!request.replayed) {
     const notice = approvalNotice(parked)
 
+    // The system cuts long notifications off, so a command that may not fit can't be approved from one.
+    // A file write's notification names only the file.
+    const fits = !parked.fileDiff && notice.body.length <= NOTIFICATION_FITS && !notice.body.includes('\n')
+
     dispatchNativeNotification({
       actions: [
-        {
-          id: str(p.request_id) ? `approve:${str(p.request_id)}` : 'approve',
-          text: translateNow(notice.approveKey)
-        },
+        ...(fits
+          ? [
+              {
+                id: str(p.request_id) ? `approve:${str(p.request_id)}` : 'approve',
+                text: translateNow(notice.approveKey)
+              }
+            ]
+          : []),
         {
           id: str(p.request_id) ? `reject:${str(p.request_id)}` : 'reject',
           text: translateNow(notice.rejectKey)

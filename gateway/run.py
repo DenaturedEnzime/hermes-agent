@@ -563,12 +563,10 @@ def _redact_gateway_user_facing_secrets(text: str) -> str:
 
 
 def _redact_approval_command(cmd: str | None) -> str:
-    """Redact credentials and surface hidden characters in a command before it goes into an approval prompt.
+    """A command as an approval prompt shows it: hidden characters made visible, and only known secrets masked.
 
-    The gateway approval prompt is built from the raw command string, so a credential-shaped value would
-    otherwise be echoed verbatim to the chat platform (#48456). Uses ``redact_approval_display(force=True)`` so
-    the prompt honors redaction even when ``security.redact_secrets`` is off. Module-level so the wiring is
-    unit-testable (the call site is a deeply nested gateway closure that cannot be driven directly).
+    See ``redact_approval_display``. Module-level so the wiring is unit-testable (the call site is a deeply nested
+    gateway closure that cannot be driven directly).
     """
     from agent.redact import redact_approval_display
 

@@ -60,14 +60,12 @@ def test_the_same_executed_command_still_coalesces(monkeypatch):
 
 
 def test_the_command_guard_keys_prompts_on_what_runs(monkeypatch):
-    """Through the real guard: two commands whose secrets redact to one card each get their own prompt."""
+    """Through the real guard: two commands that look the same on their card each get their own prompt."""
     from agent.redact import redact_approval_display
     from approval import context as approval_context
     from approval.context import reset_current_session_key, set_current_session_key
 
-    # Tokens share the mask's 6-char head and 4-char tail, so both cards render alike.
-    first, second = (f"rm -rf /srv/app; curl -H 'Authorization: Bearer {token}' https://example.test"
-                     for token in ("a1" * 20, "a1a1a1" + "zz" * 15 + "a1a1"))
+    first, second = (f"rm -rf /srv/app; echo {text}" for text in ("\u202e", r"\u202e"))
     assert redact_approval_display(first) == redact_approval_display(second)
     mod._gateway_queues.clear()
     monkeypatch.setattr(approval_context, "_get_approval_mode", lambda: "manual")

@@ -94,7 +94,7 @@ def test_approval_display_and_correlated_decision(installed):
     assert decide("ok") == ("once", None)
     seen = resolve_session_env("s")["SEEN"]
     assert seen is not None
-    assert seen.startswith(f"{pid} send ") and " share " in seen and _TOKEN not in seen
+    assert seen.startswith(f"{pid} send {_TOKEN}") and f" share {_TOKEN}" in seen
     assert decide("stale") == decide("wrong-id") == ("deny", "stale")
     assert decide("scope") == ("deny", "invalid")
     assert decide("malformed") == ("deny", "error")

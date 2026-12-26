@@ -1510,7 +1510,8 @@ def _resolve_block_from_details(
         effect = _connector_effect(tool_name, details, args)
         try:
             result = request_tool_approval(tool_name, details.message or "", rule_key=details.rule_key or tool_name,
-                                           effect=effect)
+                                           effect=effect,
+                                           args=args if details.modified_args is None else details.modified_args)
         finally:
             if approval_tokens is not None:
                 with suppress(Exception):

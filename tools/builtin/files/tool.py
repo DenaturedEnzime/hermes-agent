@@ -910,7 +910,7 @@ def _preview_context(path: str) -> int:
 def _write_file_preview(path: str, content: str, task_id: str):
     """Approval-prompt preview for a protected ``write_file`` (#101655): a diff against the current
     file, or the whole new content when that cannot be read. Built lazily, only once the gate fires."""
-    def build() -> tuple[str, dict | None]:
+    def build() -> _write_guards.WritePreview:
         target = _resolve_or_none(path, task_id) or path
         old = _current_text(target, task_id)
         if old is None:
@@ -926,21 +926,21 @@ def _patch_preview(path: str | None, old_string: str | None, new_string: str | N
                    paths: list[str], task_id: str, replace_all: bool = False):
     """Approval-prompt preview for a protected ``patch`` (#101655): the V4A patch as sent, or the
     find/replace as the edit engine's own matcher will apply it to the file."""
-    def build() -> tuple[str, dict | None]:
+    def build() -> _write_guards.WritePreview:
         if patch is not None:
             targets = ", ".join(dict.fromkeys(_resolve_or_none(p, task_id) or p for p in paths))
             return _write_guards._protected_instruction_preview(
-                "patch", targets, patch, body=patch, patch=True, payload_label="full patch")
+                "patch", targets, patch, body=patch, patch=True)
         target = _resolve_or_none(path or "", task_id) or path or ""
         old, new = old_string or "", new_string or ""
-        current = _current_text(target, task_id)
+        found, current = 0, _current_text(target, task_id)
         if current:
             edited, found, _, error = fuzzy_find_and_replace(current, old, new, replace_all, keep_line_endings=True)
             if found and not error:  # else the edit will be refused: the two strings are all there is to show
                 old, new = current, edited
         return _write_guards._protected_instruction_preview(
             "patch (replace all occurrences)" if replace_all else "patch (replace)", target,
-            new_string or "", old=old, new=new, payload_label="replacement text",
+            f"Replace:\n{old_string}\n\nWith:\n{new_string}", old=old, new=new, on_disk=bool(found),
             context=_preview_context(target))
     return build
 

@@ -1205,8 +1205,12 @@ class CLIModalMixin:
     def _sudo_password_callback(self) -> str:
         """Prompt for a sudo password through the prompt_toolkit UI (agent thread); clarify-style
         state + queue answered by the Enter binding."""
+        from agent.redact import redact_approval_display
         from cli import _DIM, _RST, _cprint
+        from terminal_backends.sudo import get_sudo_prompt_command
 
+        if command := get_sudo_prompt_command():
+            _cprint(f"\n{redact_approval_display(command)}\n")
         response_queue = queue.Queue()
         self._capture_modal_input_snapshot()
         self._sudo_state = {"response_queue": response_queue}
@@ -1279,7 +1283,9 @@ class CLIModalMixin:
             # Published only now, so no paint sees the panel before ``body_printed`` is settled.
             self._approval_state = state
             self._approval_deadline = _time.monotonic() + timeout
-            self._ring_bell(prompt=True, context=t("cli.approval.bell_context"), detail=subject)
+            from agent.redact import mask_approval_copy
+            masked = mask_approval_copy(subject, force=True)
+            self._ring_bell(prompt=True, context=t("cli.approval.bell_context"), detail=masked)
             # Voice supervisor: the user may be away from the screen — say so.
             _rt_ctrl = getattr(self, "_voice_rt_ctrl", None)
             if _rt_ctrl is not None and self._voice_realtime_supervisor_active():  # ty: ignore[missing-attribute]
@@ -1297,9 +1303,9 @@ class CLIModalMixin:
             if result is _TIMED_OUT:
                 _cprint(f"\n{_DIM}  {card.timeout_label(bool(batch))}{_RST}")
                 self._persist_prompt_summary(
-                    card.icon, t(card.label_key), subject, t("cli.approval.timed_out_no_response"))
+                    card.icon, t(card.label_key), masked, t("cli.approval.timed_out_no_response"))
                 return "timeout"
-            self._persist_prompt_summary(card.icon, t(card.label_key), subject, card.outcome_label(result, len(batch)))
+            self._persist_prompt_summary(card.icon, t(card.label_key), masked, card.outcome_label(result, len(batch)))
             return result
 
     def _approval_choices(self, command: str, *, allow_permanent: bool = True,
@@ -1313,7 +1319,7 @@ class CLIModalMixin:
             choices = ["once", "session", "always", "deny"]
         else:
             choices = ["once", "session", "deny"]
-        if len(command) > 70:
+        if len(command) > 70 or command.count("\n") > 2:
             choices.append("view")
         return choices
 
@@ -1331,6 +1337,9 @@ class CLIModalMixin:
             return
         chosen = choices[selected]
         if chosen == "view":
+            from agent.redact import redact_approval_display
+            from cli import _cprint
+            _cprint(f"\n{redact_approval_display(state['command'])}\n")  # the panel can be too short for it
             state["show_full"] = True
             new_choices = [choice for choice in choices if choice != "view"]
             state["choices"] = new_choices

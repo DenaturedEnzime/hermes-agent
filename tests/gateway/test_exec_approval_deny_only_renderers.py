@@ -115,7 +115,7 @@ async def test_matrix_crafted_approve_reaction_keeps_the_deny_only_card_live(pen
     adapter.set_authorization_check(lambda uid, *_a, **_k: uid == "@alice:x")
     send = AsyncMock(return_value=SendResult(success=True, message_id="$card"))
     with patch.object(adapter, "send", new=send), patch.object(adapter, "_send_reaction", new=AsyncMock()):
-        await adapter.send_exec_approval(chat_id="!room:x", command=FENCED, session_key="sk", request_id="r1")
+        await adapter.send_exec_approval(chat_id="!room:x", command=FENCED * 9, session_key="sk", request_id="r1")
 
         async def react(key):
             await adapter._on_reaction(SimpleNamespace(sender="@alice:x", event_id=f"$r{key}", room_id="!room:x",

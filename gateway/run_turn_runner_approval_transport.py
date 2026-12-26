@@ -21,12 +21,13 @@ logger = logging.getLogger(__name__)
 async def _send_line(ctx, text: str) -> None:
     """One display-only line to the chat of *ctx*: no turn, no transcript row."""
     from gateway.bot_peer_notices import automatic_notices_allowed  # health: allow PLC0415 -- loads with the gateway
-    from gateway.run import _interim_metadata, _redact_approval_command  # health: allow PLC0415 -- run imports us
+    from agent.redact import mask_approval_copy  # health: allow PLC0415 -- as below
+    from gateway.run import _interim_metadata  # health: allow PLC0415 -- run imports us
     adapter = ctx._status_adapter
     if adapter is None or not automatic_notices_allowed(ctx.source):
         return
     try:
-        result = await adapter.send(ctx._status_chat_id, _redact_approval_command(text),
+        result = await adapter.send(ctx._status_chat_id, mask_approval_copy(text, force=True),
                                     metadata=_interim_metadata(ctx._status_thread_metadata))
         if not result.success:
             logger.warning("Job outcome line was not delivered to the chat: %s", result.error)

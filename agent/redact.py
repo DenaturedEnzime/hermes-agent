@@ -887,7 +887,16 @@ def mask_secret(value: str, *, head: int = 4, tail: int = 4, floor: int = 12,
 
 
 def redact_approval_display(text: str | None, *, force: bool = False, prose: bool = False) -> str:
-    """Secret redaction plus :func:`sanitize_command_for_display`, for every approval surface."""
+    """What someone approves from: the text as it is, plus :func:`sanitize_command_for_display`.
+
+    It masks nothing, despite its name and whatever ``force`` says: whoever wrote a command could give code the shape
+    of a secret, or store it as one, to hide it. Plugins call it by this name with those arguments. Copies that nobody
+    approves from, such as those for hooks, results and stored status, go through :func:`mask_approval_copy` instead."""
+    return sanitize_command_for_display(str(text or ""), prose=prose)
+
+
+def mask_approval_copy(text: str | None, *, force: bool = False, prose: bool = False) -> str:
+    """Secret redaction plus :func:`sanitize_command_for_display`, for copies of a prompt that nobody approves from."""
     return sanitize_command_for_display(redact_sensitive_text(str(text or ""), force=force), prose=prose)
 
 

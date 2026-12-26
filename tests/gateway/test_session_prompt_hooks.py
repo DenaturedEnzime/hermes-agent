@@ -356,13 +356,13 @@ def test_params_are_force_redacted_and_a_copy(plugin, monkeypatch):
     from gateway.session_server_requests import open_requests, resolve
     monkeypatch.setattr(redact, "_REDACT_ENABLED", False)  # security.redact_secrets: false
     command = f"sudo env GITHUB_TOKEN={TOKEN} apt-get install -y jq"
-    assert TOKEN in redact.redact_approval_display(command)  # only force=True can hide it now
+    assert TOKEN in redact.mask_approval_copy(command)  # only force=True can hide it now
     events, peer = _viewer_stream()
     worker, _out = _ask_in_thread(events, "sudo", {"command": command, "nested": [{"prompt": command}]})
     [opened] = plugin.wait(OPENED)
     wait_until(lambda: TOKEN in repr(list(peer.frames)), what="the raw frame")  # the viewer's own frame is untouched
     assert TOKEN not in repr(opened)
-    assert opened["params"]["command"] == redact.redact_approval_display(command, force=True)
+    assert opened["params"]["command"] == redact.mask_approval_copy(command, force=True)
     opened["params"]["command"] = "mutated"
     assert open_requests(events, "s")[0]["params"]["command"] == command
     resolve({"jsonrpc": "2.0", "id": opened["prompt_id"], "result": {"value": ""}})

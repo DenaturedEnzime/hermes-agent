@@ -825,9 +825,9 @@ class TestApprovalPromptEnrichment:
         # Session cwd is /tmp by default in make_session()
         assert "/tmp" in captured["description"]
 
-    def test_apply_patch_prompt_summarizes_pending_changes(self):
+    def test_apply_patch_prompt_shows_pending_changes(self):
         """When the projector has cached the fileChange item from item/started,
-        the approval prompt surfaces the change summary."""
+        the approval prompt shows every change."""
         client = FakeClient()
         # item/started fires first (carries the changes), then approval request
         client.queue_notification(
@@ -856,14 +856,10 @@ class TestApprovalPromptEnrichment:
             return "once"
         s = make_session(client, approval_callback=cb)
         s.run_turn("hi", turn_timeout=0.2)
-        # Both add and update kinds should be in the summary
-        assert "1 add" in captured["command"] or "1 add" in captured["description"]
-        assert "1 update" in captured["command"] or "1 update" in captured["description"]
-        # And at least one of the paths
-        joined = captured["command"] + " " + captured["description"]
-        assert "/tmp/new.py" in joined or "/tmp/old.py" in joined
+        assert "add /tmp/new.py" in captured["command"] and "update /tmp/old.py" in captured["command"]
+        assert captured["description"] == "add and update files"
 
-    def test_apply_patch_prompt_works_without_cached_summary(self):
+    def test_apply_patch_prompt_works_without_cached_changes(self):
         """When approval arrives before item/started (or without changes
         info), prompt falls back to whatever codex provided."""
         client = FakeClient()

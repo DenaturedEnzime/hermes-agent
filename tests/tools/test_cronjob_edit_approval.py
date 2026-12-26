@@ -445,7 +445,7 @@ def test_a_tools_change_between_two_read_only_sets_still_asks(cron_store, monkey
     assert "tools: no_mcp, web -> no_mcp, session_search, web" in asked[0][1]
 
 
-def test_a_huge_script_preview_reads_a_bounded_head_and_says_it_continues(cron_store, monkeypatch):
+def test_a_huge_script_is_read_only_in_part_and_cannot_be_approved(cron_store, monkeypatch):
     """greptile on e1e6ee1f: the preview read and split the whole file to show forty lines."""
     from tools import cronjob_consent
     path = _script("print('x')\n" * 400_000)  # ~4.4 MB
@@ -453,7 +453,12 @@ def test_a_huge_script_preview_reads_a_bounded_head_and_says_it_continues(cron_s
     real_open = type(path).open
     monkeypatch.setattr(type(path), "open", lambda self, *a, **k: reads.append(self) or real_open(self, *a, **k))
     shown = cronjob_consent._script_shown({"script": "check.py"})
-    assert shown.count("\n") <= 42 and "the file continues" in shown and len(reads) == 1
+    assert len(shown) < 20_000 and "the file continues" in shown and len(reads) == 1
+    _asking(monkeypatch, "once")
+    with pytest.raises(cronjob_consent.ScheduleDeclined, match="too long for its card"):
+        cronjob_consent.ask_card(action="create", name="x", description=shown, display_target="x")
+    _script("print('x')\n" * 1000)
+    assert cronjob_consent._script_shown({"script": "check.py"}).count("print('x')") == 1000
 
 
 def test_an_edit_fingerprint_reads_no_script_file(cron_store, monkeypatch):

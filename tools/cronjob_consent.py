@@ -116,7 +116,8 @@ def approval_ends(job: dict[str, Any]) -> str:
     return f", {times} runs, last {_local(last)}" if last else f", {times} runs"
 
 
-_PREVIEW_BYTES = 16 * 1024
+_SHOWN_BYTES = 16 * 1024
+_TOO_LONG = "... (the file continues, so this job can't be approved here)"
 
 
 def _script_path(script: str) -> Path:
@@ -173,17 +174,15 @@ def _require_as_shown(job: dict[str, Any], scripts: tuple) -> None:
 
 
 def _script_shown(job: dict[str, Any], key: str = "script") -> str:
-    """The script a job runs, with its first lines when it can be read: a card never hides code."""
+    """The script a job runs, with its code when it can be read: a card never hides code."""
     script = job.get(key) or ""
-    try:  # a bounded read: a huge monitor file costs a preview, never its whole size in memory
+    try:  # a bounded read: a huge monitor file is never held whole
         with _script_path(script).open("rb") as handle:
-            head = handle.read(_PREVIEW_BYTES + 1)
+            head = handle.read(_SHOWN_BYTES + 1)
     except (OSError, ValueError):
-        return f"script {script}"
-    lines = head[:_PREVIEW_BYTES].decode("utf-8-sig", errors="replace").splitlines()
-    more = len(lines) > 40 or len(head) > _PREVIEW_BYTES
-    body = "\n".join(lines[:40]) + ("\n... (the file continues; read it before allowing)" if more else "")
-    return f"script {script}:\n{body}"
+        return f"script {script} (its code can't be read now)"
+    code = head[:_SHOWN_BYTES].decode("utf-8-sig", errors="replace").rstrip()
+    return f"script {script}:\n{code}" + (f"\n{_TOO_LONG}" if len(head) > _SHOWN_BYTES else "")
 
 
 _MODEL_WORDS = {"gpt": "GPT", "glm": "GLM", "ai": "AI", "llama": "Llama", "qwen": "Qwen", "oss": "OSS"}
@@ -438,6 +437,9 @@ def ask_card(*, action: str, name: str, description: str, display_target: str, k
         logger.info("cronjob %s %r applied without a card: %s", action, name, reason)
         return None
     _refuse_unwatched(action, name)
+    if _TOO_LONG in description:
+        raise _declined(f"The job runs a script of more than {_SHOWN_BYTES // 1024} KB, too long for its card to show, "
+                        "so nothing was saved. Offer it with a shorter script.")
     # Cards follow ``cron.proactive`` and whether anyone can answer, never ``approvals.mode`` or yolo.
     result = schedule_card.ask_schedule_card(display_target=display_target, description=description, pattern_key=pattern_key,
                                     kind=kind, once_only=once_only, jobs=jobs)

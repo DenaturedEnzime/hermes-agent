@@ -407,13 +407,12 @@ def test_redaction_failure_denies_before_transport_callback(monkeypatch):
     )
     _configure_manual_guard(monkeypatch, approval, manager)
 
-    def redaction_failed(text, *, force=False):
-        assert force is True
+    def redaction_failed(text, **_):
         if text in {"rm -rf /tmp/example", "dangerous"}:
             raise RuntimeError("redactor unavailable")
         return text
 
-    monkeypatch.setattr(agent.redact, "redact_sensitive_text", redaction_failed)
+    monkeypatch.setattr(agent.redact, "sanitize_command_for_display", redaction_failed)
 
     result = approval.check_all_command_guards("rm -rf /tmp/example", "local")
 
