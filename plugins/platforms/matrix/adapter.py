@@ -30,6 +30,7 @@ add a third member so it has >2 joined members.
 from __future__ import annotations
 
 import asyncio
+import functools
 import array
 import inspect
 import json
@@ -47,7 +48,7 @@ from dataclasses import dataclass, field
 
 from html import escape as _html_escape, unescape as _html_unescape
 from pathlib import Path
-from typing import Any, Dict, Optional, Set
+from typing import Any, Callable, Dict, Optional, Set
 
 from agent.i18n import t
 from gateway.platforms.base import approval_expired_text, approval_kind_scope, ea_t
@@ -84,7 +85,8 @@ from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
 from gateway.platforms.helpers import (
     MD_LINK_LABEL, ThreadParticipationTracker, authorization_ready, hash_for_log, unescape_md_link_label)
 from plugins.platforms.matrix.media_download import MatrixMediaTooLarge, download_mxc_capped, read_body_capped
-from plugins.platforms.matrix.adapter_html import _latex_to_tokens, _pre_sanitize_matrix_markdown, _sanitize_matrix_html
+from plugins.platforms.matrix.adapter_html import (
+    CODE_RE, _latex_to_tokens, _pre_sanitize_matrix_markdown, _sanitize_matrix_html, outside_code)
 from plugins.platforms.matrix.session_proxy import matrix_redaction_proxy
 from plugins.platforms.matrix.adapter_catch_up import CatchUpRateLimited, MatrixCatchUp, resolve_catch_up_window
 from plugins.platforms.matrix.reactions.redaction import schedule_reaction_redaction
@@ -1312,6 +1314,12 @@ class MatrixAdapter(BasePlatformAdapter):
             self._client = None
         logger.info("Matrix: disconnected")
 
+    @staticmethod
+    def truncate_message(content: str, max_length: int = 4096, len_fn: Optional[Callable[[str], int]] = None) -> list[str]:
+        # The "(1/2)" goes below a closing fence, as Matrix's Markdown ignores a fence with anything after it
+        return [re.sub(r"(?m)^(`{3,}|~{3,}) (?=\(\d+/\d+\)\Z)", r"\1\n", chunk)
+                for chunk in BasePlatformAdapter.truncate_message(content, max_length, len_fn)]
+
     async def send(
         self, chat_id: str, content: str, reply_to: Optional[str] = None,
         metadata: Optional[dict[str, Any]] = None) -> SendResult:
@@ -1695,7 +1703,7 @@ class MatrixAdapter(BasePlatformAdapter):
 
     def format_message(self, content: str) -> str:
         """Markdown passes through; strip image markdown (media is uploaded separately)."""
-        return re.sub(r"!\[([^\]]*)\]\(([^)]+)\)", r"\2", content)
+        return outside_code(functools.partial(re.sub, r"!\[([^\]]*)\]\(([^)]+)\)", r"\2"), content)
 
     async def _upload_and_send(
         self, room_id: str, data: bytes, filename: str, content_type: str, msgtype: str,
@@ -2886,7 +2894,7 @@ class MatrixAdapter(BasePlatformAdapter):
             placeholders.append(fragment)
             return f"\x00MENTION_PROTECTED{idx}\x00"
         protected = text or ""
-        for pattern in (r"```[\s\S]*?```", r"`[^`\n]+`", r"\[" + MD_LINK_LABEL + r"\]\([^)]+\)"):
+        for pattern in (CODE_RE, r"\[" + MD_LINK_LABEL + r"\]\([^)]+\)"):
             protected = re.sub(pattern, lambda match: _protect(match.group(0)), protected)
         return protected, placeholders
 
