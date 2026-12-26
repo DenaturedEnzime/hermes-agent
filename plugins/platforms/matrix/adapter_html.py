@@ -172,6 +172,17 @@ def outside_code(change: Callable[[str], str], text: str) -> str:
     return "".join([*parts, change(text[end:])])
 
 
+def code_and_rest(pages: list[str]) -> tuple[str, str]:
+    """The text of sanitized HTML in and outside code, without blanks and the "(1/2)" below a part of a message."""
+    code, rest = "", ""
+    for page in pages:
+        parts = re.split(r"<(pre|code)\b[^>]*>(.*?)</\1>", page, flags=re.DOTALL)
+        texts = [re.sub(r"<[^>]*>|\s", "", part) for part in parts]
+        code += "".join(texts[2::3])
+        rest += re.sub(r"\(\d+/\d+\)\Z", "", "".join(texts[::3]))
+    return code, rest
+
+
 def _pre_sanitize_matrix_markdown(text: str) -> str:
     """Remove unsafe raw HTML outside code before Markdown conversion can escape it."""
     return outside_code(_remove_unsafe_html, text or "")

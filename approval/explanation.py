@@ -4,6 +4,7 @@ import contextvars
 import logging
 import threading
 import time
+from functools import partial
 
 from approval import context as _ctx
 from approval.human_wait import activity_heartbeat, human_wait_window
@@ -58,16 +59,15 @@ def with_explanation(adapter, chat_id: str, prompt: str, explanation: str | None
     if not explanation:
         return prompt
     try:
-        def messages(text: str) -> int:
-            return len(adapter.truncate_message(
-                adapter.format_message(text), adapter.max_message_length_for_chat(chat_id),
-                len_fn=adapter.message_len_fn_for_chat(chat_id)))
+        from gateway.platforms.base_exec_approval import messages_needed
+        messages = partial(messages_needed, adapter, chat_id)
 
         lines, shortened = explanation.split("\n"), False
         while messages(text := prompt + "\n\n" + "\n".join(lines)) > messages(prompt):
             bullets = [n for n, line in enumerate(lines) if line.startswith("- ")]
             if len(bullets) <= shortened:
-                return prompt + "\n\n**No explanation this time**, there's no room for it."
+                text = prompt + "\n\n**No explanation this time**, there's no room for it."
+                return text if messages(text) <= messages(prompt) + ("````" not in prompt) else prompt
             lines[bullets[-1 - shortened]:bullets[-1] + 1] = ["- … (shortened to fit)"]
             shortened = True
         return text
