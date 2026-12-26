@@ -1290,6 +1290,9 @@ class MatrixAdapter(BasePlatformAdapter):
         return [re.sub(r"(?<=\n```) (?=\(\d+/\d+\)\Z)", "\n", chunk)
                 for chunk in BasePlatformAdapter.truncate_message(content, max_length, len_fn)]
 
+    def _ea_keeps_formatting(self, chunks: list[str]) -> bool:
+        return all("formatted_body" in self._build_text_message_content(chunk) for chunk in chunks)
+
     async def send(
         self, chat_id: str, content: str, reply_to: Optional[str] = None,
         metadata: Optional[dict[str, Any]] = None) -> SendResult:
