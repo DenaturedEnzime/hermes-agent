@@ -31,9 +31,10 @@ def register_timeout_notice(
     delivered BUTTON card's id when the adapter returned one, so the card itself is edited in place
     (which also drops its buttons). The plain-text prompt passes ``None``: it has no buttons to
     drop and rewriting it would erase the record of what was asked. ``command`` is the
-    already-redacted command shown to the user. The notice is skipped when the run is no longer
+    command shown to the user. The notice is skipped when the run is no longer
     current (``ctx._run_still_current``).
     """
+    from agent.redact import mask_approval_copy
     from approval.gate import register_gateway_settle
 
     request_id = approval_data.get("request_id")
@@ -43,7 +44,9 @@ def register_timeout_notice(
     timeout_s = approval_data.get("timeout_s")
     if timeout_s is None:
         timeout_s = approval_timeout_seconds()
-    flagged = approval_data.get("description") or ea_default_reason_text()
+    # Too late to approve from, so secrets are masked
+    command = mask_approval_copy(command, force=True)
+    flagged = mask_approval_copy(approval_data.get("description"), force=True) or ea_default_reason_text()
 
     def settle(reason: str) -> None:
         if reason != "timeout":

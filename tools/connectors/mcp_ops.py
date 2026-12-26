@@ -283,10 +283,14 @@ def _has_interactive_approver() -> bool:
 def request_interactive_mcp_approval(action: str, target_name: str, launch: Optional[Mapping[str, Any]]) -> tuple[bool, str]:
     if not _has_interactive_approver():
         return False, "headless"
-    summary = (launch or {}).get("target") or target_name
+    summary = str((launch or {}).get("target") or target_name)
+    if launch and launch.get("cwd"):
+        summary += f"\nFolder: {launch['cwd']}"
+    if launch and launch.get("env"):
+        summary += f"\nSets environment variables: {', '.join(launch['env'])}"
     verb = _APPROVAL_VERBS.get(action, f"MCP {action}")
     decision = request_elicitation_consent(
-        str(summary),
+        summary,
         f"{verb} '{target_name}'",
         surface="mcp-manage-connections",
         title=f"{verb}: {target_name}",

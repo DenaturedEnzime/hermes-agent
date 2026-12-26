@@ -248,8 +248,10 @@ def _prompt_for_sudo_password(timeout_seconds: int = 45, *, command: str = "") -
         try:
             os.environ["HERMES_SPINNER_PAUSE"] = "1"
             time.sleep(0.2)
+            from agent.redact import redact_approval_display
             print("\n".join((
                 "",
+                redact_approval_display(command),
                 "┌" + "─" * 58 + "┐",
                 "│  🔐 SUDO PASSWORD REQUIRED" + " " * 30 + "│",
                 "├" + "─" * 58 + "┤",

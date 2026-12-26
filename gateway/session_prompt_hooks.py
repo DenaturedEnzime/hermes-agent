@@ -162,8 +162,8 @@ def _dispatch(hook_name, authority, payload) -> None:
 def _redacted(value):
     if isinstance(value, str):
         try:
-            from agent.redact import redact_approval_display
-            return redact_approval_display(value, force=True)
+            from agent.redact import mask_approval_copy
+            return mask_approval_copy(value, force=True)
         except Exception:  # health: allow BLE001 -- never fall back to the raw text
             logger.debug("session prompt hook redaction failed", exc_info=True)
             return ""

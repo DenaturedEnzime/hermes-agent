@@ -1188,8 +1188,12 @@ class CLIModalMixin:
     def _sudo_password_callback(self) -> str:
         """Prompt for a sudo password through the prompt_toolkit UI (agent thread); clarify-style
         state + queue answered by the Enter binding."""
+        from agent.redact import redact_approval_display
         from cli import _DIM, _RST, _cprint
+        from terminal_backends.sudo import get_sudo_prompt_command
 
+        if command := get_sudo_prompt_command():
+            _cprint(f"\n{redact_approval_display(command)}\n")
         response_queue = queue.Queue()
         self._capture_modal_input_snapshot()
         self._sudo_state = {"response_queue": response_queue}
@@ -1237,7 +1241,9 @@ class CLIModalMixin:
                 "selected": 0,
                 "response_queue": response_queue}
             self._approval_deadline = _time.monotonic() + timeout
-            self._ring_bell(prompt=True, context=t("cli.approval.bell_context"), detail=command)
+            from agent.redact import mask_approval_copy
+            masked = mask_approval_copy(command, force=True)
+            self._ring_bell(prompt=True, context=t("cli.approval.bell_context"), detail=masked)
             # Voice supervisor: the user may be away from the screen — say so.
             _rt_ctrl = getattr(self, "_voice_rt_ctrl", None)
             if _rt_ctrl is not None and self._voice_realtime_supervisor_active():  # ty: ignore[missing-attribute]
@@ -1251,10 +1257,10 @@ class CLIModalMixin:
             if result is _TIMED_OUT:
                 _cprint(f"\n{_DIM}  {t('cli.approval.timeout_denying')}{_RST}")
                 self._persist_prompt_summary(
-                    "⚠", t("cli.approval.label"), command, t("cli.approval.timed_out_no_response"))
+                    "⚠", t("cli.approval.label"), masked, t("cli.approval.timed_out_no_response"))
                 return "timeout"
             self._persist_prompt_summary(
-                "⚠", t("cli.approval.label"), command, _approval_outcome_label(result))
+                "⚠", t("cli.approval.label"), masked, _approval_outcome_label(result))
             return result
 
     def _approval_choices(self, command: str, *, allow_permanent: bool = True,
@@ -1268,7 +1274,7 @@ class CLIModalMixin:
             choices = ["once", "session", "always", "deny"]
         else:
             choices = ["once", "session", "deny"]
-        if len(command) > 70:
+        if len(command) > 70 or command.count("\n") > 2:
             choices.append("view")
         return choices
 
@@ -1286,6 +1292,9 @@ class CLIModalMixin:
             return
         chosen = choices[selected]
         if chosen == "view":
+            from agent.redact import redact_approval_display
+            from cli import _cprint
+            _cprint(f"\n{redact_approval_display(state['command'])}\n")  # the panel can be too short for it
             state["show_full"] = True
             new_choices = [choice for choice in choices if choice != "view"]
             state["choices"] = new_choices

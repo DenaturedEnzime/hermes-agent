@@ -40,6 +40,10 @@ _MIGRATIONS = {
 
 
 def _encode_status(status: dict[str, Any]) -> str:
+    if approval := status.get("approval"):  # clients approve from the live status, not from this stored one
+        from agent.redact import mask_approval_copy
+        status = {**status, "approval": {
+            k: mask_approval_copy(v, force=True) if k in ("command", "description", "why") else v for k, v in approval.items()}}
     return json.dumps(status, sort_keys=True, separators=(",", ":"))
 
 

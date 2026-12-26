@@ -89,7 +89,7 @@ def _approval_event_choices(*, smart_denied: bool, allow_session: bool, allow_pe
 
 def _approval_request_event(run_id: str, approval_data: Optional[dict[str, Any]], **fields: Any) -> dict[str, Any]:
     """The ``approval.request`` payload every approval surface emits (runs bridge, session stream,
-    chat completions): the flagged command redacted before egress (#48456), the ``_run_event``
+    chat completions): the flagged command as the prompt shows it, the ``_run_event``
     envelope, and the ``choices`` the client may send back to ``POST /v1/runs/{id}/approval``."""
     from gateway.platforms.api_server_runs import _run_event
     from gateway.run import _redact_approval_command

@@ -1,6 +1,7 @@
 """Editor policy lives with execution; an ACP connection is only a viewer."""
 from contextlib import contextmanager
 from dataclasses import asdict
+import difflib
 import uuid
 
 from persistence.core.errors import AuthorityRefusal
@@ -42,8 +43,10 @@ def request_editor_edit(proposal):
     notify = approval._gateway_notify_cb(route)
     if notify is None:
         return False
+    diff = "\n".join(difflib.unified_diff(
+        (proposal.old_text or "").splitlines(), proposal.new_text.splitlines(), "before", "after", lineterm=""))
     # Each diff is a one-use consent, never a command-pattern or session grant.
-    data = {'command': f'Edit {proposal.path}', 'description': 'Approve proposed file change',
+    data = {'command': f'Edit {proposal.path}\n{diff}', 'description': 'Approve proposed file change',
             'pattern_key': 'editor-' + uuid.uuid4().hex,
             'allow_session': False, 'allow_permanent': False, 'edit': asdict(proposal)}
     data['pattern_keys'] = [data['pattern_key']]
