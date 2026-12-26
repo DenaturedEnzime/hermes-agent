@@ -1000,7 +1000,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         if not background:
             adapter.pause_typing_for_chat(ctx._status_chat_id)
             self._close_native_stream_boundary("Approval")
-        # Redact credentials before display: the raw command string can carry secrets. Both the button and plain-text paths use this value.
+        # Both the button and plain-text paths use this value.
         cmd = _redact_approval_command(approval_data.get("command", ""))
         desc = _redact_approval_command(approval_data.get("description")) or ea_default_reason_text()
         # Which policy asked rides as the reason's tail, budgeted last on both renders: it is left out

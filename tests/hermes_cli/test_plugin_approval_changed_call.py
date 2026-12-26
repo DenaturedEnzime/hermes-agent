@@ -35,14 +35,22 @@ _SECRET = "ghp_" + "a1B2c3D4e5" * 4
 
 @pytest.fixture
 def deploy(tmp_path, monkeypatch):
-    """``deploy(edit, first, args)``: one call past both plugins; returns the prompts shown and the arguments run."""
+    """``deploy(edit, first, args)``: one call past both plugins; returns what was shown above the whole call, and
+    the arguments run."""
     from tools.terminal_tool import set_approval_callback
 
-    prompts, ran = [], []
+    prompts, shown, ran = [], [], []
     registry.register("deploy_probe", "probe", _SCHEMA, lambda args, **kw: ran.append(dict(args)) or "{}")
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setenv("HERMES_INTERACTIVE", "1")
-    set_approval_callback(lambda command, description, **kw: prompts.append((command, description)) or "once")
+
+    def approve(command, description, **kw):
+        label, _, call = command.partition("\n{")
+        prompts.append((label, description))
+        shown.append(json.loads("{" + call))
+        return "once"
+
+    set_approval_callback(approve)
 
     def run(edit, args, first="asking", then=None):
         """``then``: the edit of a third plugin, which runs last."""
@@ -58,6 +66,7 @@ def deploy(tmp_path, monkeypatch):
         plugins_mod._reset_plugin_managers_for_tests()
         plugins_mod.discover_plugins()
         handle_function_call("deploy_probe", args)
+        assert shown == ran
         return prompts, ran
 
     yield run

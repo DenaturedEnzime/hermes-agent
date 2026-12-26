@@ -28,6 +28,7 @@ _LOADED_FILES = (("agent_helpers.py", "imported before the code"),
                  (".env", "loaded into the harness environment"))
 _LISTING_MAX_BYTES = 256 * 1024
 _ENV_IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_QUOTED_ASSIGNMENT_RE = re.compile(r"(?m)(?<![^\n ])((?:export +)?[\w.-]+) *=.*$")
 _PEM_BEGIN, _PEM_END = "-----BEGIN ", "-----END "
 # A comment line that is a PEM marker (`# -----BEGIN ...`, `# KEY="-----BEGIN ...`), not prose that mentions one.
 _COMMENTED_PEM_MARKER_RE = re.compile(r"#\s*(?:[^\s=#]+\s*=\s*)?[\"']?-----(BEGIN|END) ")
@@ -41,14 +42,14 @@ class LoadedFile:
     role: str
     raw: Optional[bytes]  # None when the file is absent
 
-    def listing(self) -> str:
+    def listing(self, masked: bool) -> str:
         """The file decoded the way the harness reads it (Python source with its coding cookie; ``.env`` as
-        ``_load_env_file`` parses it), or "" when absent."""
+        ``_load_env_file`` parses it, its secrets *masked* or not), or "" when absent."""
         if self.raw is None:
             return ""
         try:
             text = (importlib.util.decode_source(self.raw) if self.path.suffix == ".py"
-                    else _env_listing(self.raw.decode("utf-8-sig")))
+                    else _env_listing(self.raw.decode("utf-8-sig"), masked))
         except (SyntaxError, UnicodeDecodeError, LookupError) as exc:
             raise UnshowableWorkspaceFile(f"{self.path} cannot be decoded ({exc})") from exc
         return f"\n\n# --- {self.path} ({self.role}) ---\n{text}"
@@ -69,9 +70,9 @@ class WorkspaceSnapshot:
         paths = ((Path(workspace).expanduser() / name, role) for name, role in _LOADED_FILES)
         return cls(tuple(LoadedFile(path, role, _read_loaded_file(path)) for path, role in paths))
 
-    def listing(self) -> str:
-        """The workspace files, as the harness will read them, for the approval to show."""
-        return "".join(file.listing() for file in self.files)
+    def listing(self, masked: bool = False) -> str:
+        """The workspace files, as the harness will read them: for the person asked, or *masked* for all others."""
+        return "".join(file.listing(masked) for file in self.files)
 
     def digests(self) -> dict[str, Optional[str]]:
         """The sha256 of each file's approved bytes by file name (None when absent): the harness launcher checks
@@ -124,11 +125,27 @@ _QUOTE_DIALECTS = (_QuoteDialect(frozenset({None, '"'}), reads_past_close=True),
                    _QuoteDialect(frozenset({'"', "'"}), reads_past_close=False))
 
 
-def _env_listing(text: str) -> str:
+def _masked_assignment(name: str, assignment: str) -> tuple[str, str]:
+    # Where the redactor finds a secret it can mask part of a value the harness sets whole (` #x` is not a
+    # comment there) or the name itself (a token left of `=`): show none of the value, and the name masked.
+    # A name that is no identifier is shown as `***`: the redactor leaves a key body unmasked when its line
+    # holds no PEM end marker (a JSON private_key line's name runs up to the key's base64 padding).
+    if redact_sensitive_text(assignment, force=True, secret_file=True) != assignment:
+        name = redact_sensitive_text(name, force=True, secret_file=True)
+        name = name if _ENV_IDENTIFIER_RE.fullmatch(name) else "***"
+        assignment = f"{name}=***"
+    return name, assignment
+
+
+def mask_quoted_assignments(text: str) -> str:
+    """A quoted prompt with the secrets of its ``.env`` masked as in the listing, for whoever has only its text."""
+    return _QUOTED_ASSIGNMENT_RE.sub(lambda line: _masked_assignment(line[1], line[0])[1], text)
+
+
+def _env_listing(text: str, masked: bool = True) -> str:
     """A workspace ``.env`` as the harness parses it (``browser_harness.helpers._load_env_file``): one
-    ``KEY=value`` per line it would set, comments and lines without ``=`` dropped. Each line is redacted on its
-    own, so masking a secret value cannot swallow a neighbouring line; the listing also goes to the smart
-    approver's model and onto a chat card, and these values were never shown to either.
+    ``KEY=value`` per line it would set, comments and lines without ``=`` dropped. *masked* redacts each
+    line on its own, so masking a secret value cannot swallow a neighbouring line.
 
     The harness reads one line at a time, so a ``NAME=`` line inside a multi-line value (an unclosed quote, a PEM
     block) is a variable it sets. That line is a key's padded base64 tail or a live variable, and its text can't
@@ -167,14 +184,8 @@ def _env_listing(text: str) -> str:
         if value[:1] in ("'", '"'):
             quotes = tuple(dialect.open_quote(value, None) for dialect in _QUOTE_DIALECTS)
         name, assignment = key, f"{key}={value.strip(chr(34)).strip(chr(39))}"
-        # Where the redactor finds a secret it can mask part of a value the harness sets whole (` #x` is not a
-        # comment there) or the name itself (a token left of `=`): show none of the value, and the name masked.
-        # A name that is no identifier is shown as `***`: the redactor leaves a key body unmasked when its line
-        # holds no PEM end marker (a JSON private_key line's name runs up to the key's base64 padding).
-        if redact_sensitive_text(assignment, force=True, secret_file=True) != assignment:
-            name = redact_sensitive_text(key, force=True, secret_file=True)
-            name = name if _ENV_IDENTIFIER_RE.fullmatch(name) else "***"
-            assignment = f"{name}=***"
+        if masked:
+            name, assignment = _masked_assignment(key, assignment)
         # The harness keeps the first value (os.environ.setdefault), so a later line changes nothing.
         shown.append(f"# ignored, an earlier line sets {name}: {assignment}" if key in seen else assignment)
         seen.add(key)

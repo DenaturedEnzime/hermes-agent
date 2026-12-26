@@ -1,12 +1,8 @@
-"""Regression test for TUI approval-prompt credential redaction (#48456).
+"""The TUI's approval request shows the command as every approval prompt does.
 
-Follow-up to #50767, which redacted the chat-platform and SSE/API approval
-transports. The TUI JSON-RPC transport is the third egress: three
-`register_gateway_notify` callbacks in `tui_gateway/server.py` emit the raw
-`approval_data` (with an unredacted `command`) to the TUI client. They now
-route through the module-level `_emit_approval_request` helper, which redacts
-`payload["command"]` via the shared `gateway.run._redact_approval_command` seam
-before emitting.
+Three `register_gateway_notify` callbacks in `tui_gateway/server.py` route through the
+module-level `_emit_approval_request` helper, which prepares it with the shared
+`gateway.run._redact_approval_command` seam.
 """
 
 import inspect
@@ -27,16 +23,14 @@ class TestTuiApprovalEmitRedaction:
         monkeypatch.setattr(tui_server, "_sessions", {"sess-1": {"session_key": "key-1"}})
         return tui_server, sent
 
-    def test_emit_approval_request_redacts_command_in_payload(self, monkeypatch):
+    def test_emit_approval_request_sends_the_whole_command(self, monkeypatch):
         tui_server, sent = self._sent(monkeypatch)
         raw = "curl -H 'Authorization: token ghp_01...6789' https://api.github.com"
         tui_server._emit_approval_request("sess-1", {"command": raw, "description": "x"})
 
         assert sent["method"] == "approval" and sent["sid"] == "sess-1"
-        # credential removed, non-command field + command structure preserved
-        assert "ghp_01...6789" not in sent["params"]["command"]
+        assert sent["params"]["command"] == raw
         assert sent["params"]["description"] == "x"
-        assert "github.com" in sent["params"]["command"]
 
     def test_emit_approval_request_surfaces_hidden_characters_in_folder_and_site_fields(self, monkeypatch):
         """The card shows ``path``, ``host``, ``label`` and ``risk`` as it shows ``command`` and

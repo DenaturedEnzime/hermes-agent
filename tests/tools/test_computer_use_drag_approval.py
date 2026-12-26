@@ -1,5 +1,7 @@
 """The drag a person approves is the drag the cua-driver backend sends: element 0 is a real element, and a mixed
 element/coordinate pair is delivered by coordinates (``CuaDriverBackend.drag`` uses elements only when both are set)."""
+import json
+
 import pytest
 
 from tools.computer_use import tool
@@ -54,29 +56,31 @@ def test_approval_names_the_endpoints_the_backend_sends(args, batched, monkeypat
     assert tool_name == "drag"
     endpoints = ((sent["from_element"], sent["to_element"]) if "from_element" in sent
                  else ([sent["from_x"], sent["from_y"]], [sent["to_x"], sent["to_y"]]))
-    assert shown == [f"computer_use: drag {endpoints[0]} → {endpoints[1]}"]
+    [prompt] = shown
+    assert list(json.loads(prompt.removeprefix("computer_use: drag ")).values()) == list(endpoints)
 
 
 _DRAG, _CLICK = {"from_element": 3, "to_element": 5}, {"coordinate": [5, 6]}
 
 
 @pytest.mark.parametrize("batched", [False, True], ids=["single", "run_steps"])
-@pytest.mark.parametrize("action, args, shown", [
-    ("drag", {**_DRAG, "button": "left", "modifiers": []}, "drag 3 → 5"),
-    ("drag", {**_DRAG, "button": "right", "modifiers": ["ctrl", "alt"]}, "drag 3 → 5 with the right button holding 'ctrl+alt'"),
-    ("click", _CLICK, "click at (5, 6)"),
-    ("click", {**_CLICK, "button": "middle"}, "click at (5, 6) with the middle button"),
-    ("double_click", {**_CLICK, "modifiers": ["shift"]}, "double_click at (5, 6) holding 'shift'"),
-    ("right_click", {**_CLICK, "button": "left"}, "right_click at (5, 6)"),  # the action's own button wins, as in dispatch
+@pytest.mark.parametrize("action, args, ignored", [
+    ("drag", {**_DRAG, "button": "right", "modifiers": ["ctrl", "alt"]}, {}),
+    ("click", {**_CLICK, "button": "middle"}, {}),
+    ("double_click", {**_CLICK, "modifiers": ["shift"]}, {}),
+    ("right_click", _CLICK, {"button": "left"}),  # the action's own button wins, as in dispatch
 ])
-def test_approval_names_a_button_or_held_key_that_is_not_plain_left(action, args, shown, batched, monkeypatch):
+def test_approval_names_a_button_or_held_key(action, args, ignored, batched, monkeypatch):
     monkeypatch.setenv("HERMES_INTERACTIVE", "1")
     asked = []
     tool.set_approval_callback(lambda command, description, **kw: (asked.append(command), "once")[1])
-    fg = {"delivery_mode": "foreground"}
+    given, fg = {**args, **ignored}, {"delivery_mode": "foreground"}
     try:
-        assert tool._preflight(*(("run_steps", {"steps": [{"action": action, **args}], **fg}) if batched
-                                 else (action, {**args, **fg}))) is None
+        assert tool._preflight(*(("run_steps", {"steps": [{"action": action, **given}], **fg}) if batched
+                                 else (action, {**given, **fg}))) is None
     finally:
         tool.set_approval_callback(None)
-    assert asked == [f"computer_use: {shown} [FOREGROUND — briefly raises the window / changes focus]"]
+    [prompt] = asked
+    head, shown = prompt.split("] ", 1)
+    assert head.startswith(f"computer_use: {action} [FOREGROUND")
+    assert json.loads(shown) == {**args, **fg}

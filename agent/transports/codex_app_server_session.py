@@ -801,7 +801,7 @@ class CodexAppServerSession:
             description = f"Codex requests exec in {params.get('cwd') or self._cwd or '<unknown>'}"
             if params.get("reason"):
                 description += f" — {params['reason']}"
-            return params.get("command") or "", description
+            return params.get("command") or json.dumps(params, ensure_ascii=False), description
 
         return self._run_approval_callback(self._routing.auto_approve_exec, prompt, "exec request")
 
@@ -809,12 +809,11 @@ class CodexAppServerSession:
         def prompt() -> tuple[str, str]:
             # Params carry reason + grantRoot only; the changeset comes from _track_pending_file_change.
             reason, grant_root = params.get("reason"), params.get("grantRoot")
-            change_summary = self._pending_file_changes.get(params.get("itemId") or "") or None
-            parts = [p for p in (reason, change_summary, grant_root and f"grants write to {grant_root}") if p]
-            detail = change_summary or reason
+            changes = self._pending_file_changes.get(params.get("itemId") or "")
+            parts = [p for p in (reason, grant_root and f"grants write to {grant_root}") if p]
             return (
-                f"apply_patch: {detail}" if detail else "apply_patch",
-                "; ".join(parts) if parts else "Codex requests to apply a patch",
+                f"apply_patch:\n{changes or json.dumps(params, ensure_ascii=False)}",
+                "; ".join(parts) or "Codex requests to apply a patch",
             )
 
         return self._run_approval_callback(self._routing.auto_approve_apply_patch, prompt, "apply_patch")
@@ -829,24 +828,20 @@ class CodexAppServerSession:
         if method == "item/completed":
             self._pending_file_changes.pop(item_id, None)
         elif method == "item/started":
-            self._pending_file_changes[item_id] = _summarize_file_changes(item.get("changes") or [])
+            self._pending_file_changes[item_id] = _describe_file_changes(item.get("changes") or [])
 
 
-def _summarize_file_changes(raw_changes: list) -> str:
-    """One-line ``"<n> add, <m> update: a.py, b.py, +k more"`` summary of a fileChange item's changes."""
-    if not raw_changes:
-        return "1 change pending"
-    changes = [ch for ch in raw_changes if isinstance(ch, dict)]
-    kinds: dict[str, int] = {}
-    for ch in changes:
-        kind = (ch.get("kind") or {}).get("type") or "update"
-        kinds[kind] = kinds.get(kind, 0) + 1
-    paths: list[str] = [ch["path"] for ch in changes if ch.get("path")]
-    counts = ", ".join(f"{n} {k}" for k, n in sorted(kinds.items()))
-    preview = ", ".join(paths[:3])
-    if len(paths) > 3:
-        preview += f", +{len(paths) - 3} more"
-    return f"{counts}: {preview}" if preview else counts
+def _describe_file_changes(raw_changes: list) -> str:
+    """Every change of a fileChange item: what kind, which file, and its diff."""
+    described = []
+    for change in raw_changes:
+        kind = isinstance(change, dict) and (change.get("kind") or {})
+        if not isinstance(kind, dict) or not change.get("path"):
+            described.append(json.dumps(change, ensure_ascii=False))
+            continue
+        moved = f" -> {kind['move_path']}" if kind.get("move_path") else ""
+        described.append(f"{kind.get('type') or 'update'} {change.get('path')}{moved}\n{change.get('diff') or ''}".rstrip())
+    return "\n\n".join(described)
 
 
 def _names_context_overflow(error: Any) -> bool:

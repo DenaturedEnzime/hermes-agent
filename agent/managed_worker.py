@@ -206,7 +206,7 @@ ACTIVITY_FRAME = {'type': 'activity'}
 # stripped on one side and refused on the other.
 APPROVAL_FRAME_FIELDS = frozenset({'request_id', 'command', 'description', 'allow_session', 'allow_permanent',
                                    'smart_denied', 'edit', 'runs_on', 'boundary', 'why', 'effect', 'kind', 'jobs',
-                                   'optional', 'file_diff', 'shell_masked', 'title'})
+                                   'optional', 'file_diff', 'shell_masked', 'title', 'masked_command'})
 
 
 def activity_interval(wedge_timeout):
@@ -402,7 +402,7 @@ class WorkerControls:
                         state['event'].set()
 
     def approval(self, data):
-        from agent.redact_approval_display import ShellCommand, redact_approval_display  # health: allow PLC0415 -- after the policy is frozen
+        from agent.redact_approval_display import ShellCommand  # health: allow PLC0415 -- after the policy is frozen
         from approval.gate import observe_gateway_settle
         prompt_id = data['request_id']
         from approval.schedule_card import is_optional_card
@@ -410,9 +410,8 @@ class WorkerControls:
         if not getattr(self, 'takes_title', False):
             frame.pop('title', None)
         if getattr(self, 'tags_shell', False) and isinstance(data.get('command'), ShellCommand):
-            # Neither the tag nor its ``source`` survives the frame, and every owner surface asks for ``force``.
-            frame['command'] = redact_approval_display(data['command'], force=True)
-            frame['shell_masked'] = True
+            # The tag doesn't survive the frame, and the owner makes the masked copies.
+            frame['shell_masked'] = data['command'].masked
         self.channel.send('approval', data={**frame, **({'optional': True} if is_optional_card(data) else {})})
 
         def settled(reason):

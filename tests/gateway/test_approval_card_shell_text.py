@@ -1,4 +1,4 @@
-"""Every approval surface reads a shell command as shell, once, and any other text as plain text."""
+"""Every approval surface shows the whole text. Plugins get shell commands masked as shell, and other text as plain text."""
 
 import asyncio
 import io
@@ -83,12 +83,11 @@ def asked(monkeypatch):
 
 
 @pytest.mark.parametrize("redact_secrets", [True, False])
-def test_a_chat_card_shows_the_command_after_a_masked_value(asked, monkeypatch, redact_secrets):
+def test_cards_are_whole_and_the_hooks_copy_keeps_the_command_after_a_masked_value(asked, monkeypatch, redact_secrets):
     monkeypatch.setattr("agent.redact._REDACT_ENABLED", redact_secrets)
     data, hook = asked(lambda: gate.check_all_command_guards(COMMAND, "local"))
-    for surface, text in {**_surfaces(data), "plugin hook": hook[0]}.items():
-        assert S not in text, surface
-        assert text.endswith("export API_PASSWORD=***;rm -rf build"), surface
+    assert set(_surfaces(data).values()) == {COMMAND}
+    assert S not in hook[0] and hook[0].endswith("export API_PASSWORD=***;rm -rf build")
 
 
 @pytest.mark.parametrize("redact_secrets", [True, False])
@@ -97,43 +96,40 @@ def test_a_chat_card_shows_the_command_after_a_masked_value(asked, monkeypatch, 
     (f"mount -t cifs //user:{S}@host/$(hostname) /mnt;rm -rf build", "//user:***@host/$(hostname) /mnt;rm -rf build"),
     (f"BASIC=user:{S} ./run; rm -rf build", "BASIC=user:*** ./run; rm -rf build"),
 ])
-def test_a_card_hides_what_only_the_forced_rules_hide(asked, monkeypatch, command, shown, redact_secrets):
+def test_the_hooks_copy_hides_what_only_the_forced_rules_hide(asked, monkeypatch, command, shown, redact_secrets):
     monkeypatch.setattr("agent.redact._REDACT_ENABLED", redact_secrets)
     data, hook = asked(lambda: gate.check_all_command_guards(command, "local"))
-    assert S in data["command"]  # the gate itself does not force: plugins that observe it see what they did
-    for surface, text in {**_surfaces(data), "plugin hook": hook[0]}.items():
-        assert S not in text and text.endswith(shown), surface
+    assert set(_surfaces(data).values()) == {command}
+    assert S not in hook[0] and hook[0].endswith(shown)
 
 
 @pytest.mark.parametrize("redact_secrets", [True, False])
-def test_the_cli_prompt_keeps_the_users_own_setting(monkeypatch, redact_secrets):
+def test_the_cli_prompt_is_whole_whatever_the_setting(monkeypatch, redact_secrets):
     monkeypatch.setattr("agent.redact._REDACT_ENABLED", redact_secrets)
     seen = []
     prompt.prompt_dangerous_approval(COMMAND, "d", approval_callback=lambda command, _d, **kw: seen.append(command) or "deny")
-    assert (S in seen[0]) is not redact_secrets
+    assert seen == [COMMAND]
 
 
-def test_a_card_hides_a_key_echoed_into_a_header(asked):
+def test_the_hooks_copy_hides_a_key_echoed_into_a_header(asked):
     key = "AbCd1234EfGh5678Zz"
-    data, hook = asked(lambda: gate.check_all_command_guards(
+    _, hook = asked(lambda: gate.check_all_command_guards(
         f'curl -H "X-Api-Key: $(echo {key} | base64 -d)" https://api.example.com/v1; rm -rf build', "local"))
-    for surface, text in {**_surfaces(data), "plugin hook": hook[0]}.items():
-        assert key not in text, surface
-        assert "$(echo *** | base64 -d)" in text and text.endswith("; rm -rf build"), surface
+    assert key not in hook[0]
+    assert "$(echo *** | base64 -d)" in hook[0] and hook[0].endswith("; rm -rf build")
 
 
 @pytest.mark.parametrize("ended", [None, lambda: False])
 def test_an_mcp_question_is_not_read_as_shell(asked, ended):
     data, hook = asked(lambda: prompt.request_elicitation_consent(QUESTION, QUESTION, ended=ended))
-    for surface, text in {**_surfaces(data), "plugin hook": hook[0],
-                          "description": _approval_request_payload(data)["description"]}.items():
-        assert S not in text, surface
+    assert {*_surfaces(data).values(), _approval_request_payload(data)["description"]} == {QUESTION}
+    assert S not in hook[0]
 
 
 def test_a_clarify_question_and_a_protected_write_are_not_read_as_shell(asked, monkeypatch):
     entry = SimpleNamespace(clarify_id="q", question=QUESTION, choices=[QUESTION], multi_select=False)
     shown = _controls().register_clarify("s", 1, entry)
-    assert S not in shown["question"] + shown["choices"][0]
+    assert shown["question"] == shown["choices"][0] == QUESTION
 
     from tools.builtin.files import guards
     seen = []
@@ -141,21 +137,20 @@ def test_a_clarify_question_and_a_protected_write_are_not_read_as_shell(asked, m
                         lambda: lambda command, description, **kw: seen.append(command) or "deny")
     monkeypatch.setattr(context, "_no_user_can_answer", lambda: False)
     monkeypatch.setattr("agent.redact._REDACT_ENABLED", True)
-    guards._request_protected_instruction_approval(["AGENTS.md"], preview=lambda: (QUESTION, None))
-    assert seen and S not in seen[0]
-    assert type(seen[0]) is str  # the preview is masked already, so only the type tells it was not read as shell
+    guards._request_protected_instruction_approval(["AGENTS.md"], preview=lambda: (QUESTION, None, None))
+    assert seen == [QUESTION] and type(seen[0]) is str
 
 
-def test_text_that_never_passed_the_gate_is_masked_on_every_surface():
-    for surface, text in _surfaces({"request_id": "r", "command": COMMAND, "description": "d"}).items():
-        assert S not in text, surface
+def test_text_that_never_passed_the_gate_is_whole_on_every_surface():
+    assert set(_surfaces({"request_id": "r", "command": COMMAND, "description": "d"}).values()) == {COMMAND}
 
 
 @pytest.mark.parametrize("owner_reads_the_tag", [True, False])
 def test_a_managed_workers_card_shows_the_following_command(asked, owner_reads_the_tag):
     from agent.managed_worker import APPROVAL_FRAME_FIELDS, WorkerControls, encode_frame, read_frame
     from gateway.session_managed_worker import _prompt_frame
-    data, _hook = asked(lambda: gate.check_all_command_guards(f"mount -t cifs //u:{S}@h/s /mnt; {COMMAND}", "local"))
+    command = f"mount -t cifs //u:{S}@h/s /mnt; {COMMAND}"
+    data, _hook = asked(lambda: gate.check_all_command_guards(command, "local"))
     wire = io.BytesIO()
     controls = WorkerControls.__new__(WorkerControls)  # no reader thread: only the outbound frame is under test
     controls.channel = SimpleNamespace(send=lambda kind, **kw: wire.write(encode_frame({"type": kind, **kw})))
@@ -174,9 +169,7 @@ def test_a_managed_workers_card_shows_the_following_command(asked, owner_reads_t
     assert _prompt_frame(authority, SimpleNamespace(session_id="s"), {"generation": 1},
                          SimpleNamespace(respond=None), frame)
     [(_route, card)] = live.controls.pending.values()
-    assert S not in card["command"] and "shell_masked" not in card
-    if owner_reads_the_tag:
-        assert card["command"].endswith("export API_PASSWORD=***;rm -rf build")
+    assert card["command"] == command and "shell_masked" not in card
 
 
 def test_a_worker_tags_shell_commands_only_for_an_owner_that_asks(tmp_path, monkeypatch):

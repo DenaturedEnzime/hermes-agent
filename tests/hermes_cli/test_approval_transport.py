@@ -397,7 +397,7 @@ def test_transport_resolution_error_does_not_log_plugin_exception(monkeypatch, c
 
 
 def test_redaction_failure_denies_before_transport_callback(monkeypatch):
-    import agent.redact
+    from agent import redact_approval_display
     from approval import gate as approval
 
     manager = PluginManager()
@@ -407,13 +407,12 @@ def test_redaction_failure_denies_before_transport_callback(monkeypatch):
     )
     _configure_manual_guard(monkeypatch, approval, manager)
 
-    def redaction_failed(text, *, force=False, **_kwargs):
-        assert force is True
+    def redaction_failed(text, **_):
         if text in {"rm -rf /tmp/example", "dangerous"}:
             raise RuntimeError("redactor unavailable")
         return text
 
-    monkeypatch.setattr(agent.redact, "redact_sensitive_text", redaction_failed)
+    monkeypatch.setattr(redact_approval_display, "sanitize_command_for_display", redaction_failed)
 
     result = approval.check_all_command_guards("rm -rf /tmp/example", "local")
 

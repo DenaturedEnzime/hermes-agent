@@ -1554,10 +1554,12 @@ def _resolve_block_from_details(
                 turn_id=turn_id, tool_call_id=tool_call_id, session_id=session_id, tool_name=tool_name)
         effect = _connector_effect(tool_name, details, args)
         try:
-            changed_call = _changed_call(
-                tool_name, seen_args, details.modified_args if details.modified_args is not None else args)
+            from tools.arg_coercion import coerce_tool_args
+            final_args = args if details.modified_args is None else details.modified_args
+            changed_call = _changed_call(tool_name, seen_args, final_args)
             result = request_tool_approval(tool_name, details.message or "", rule_key=details.rule_key or tool_name,
-                                           effect=effect, changed_call=changed_call)
+                                           effect=effect, changed_call=changed_call,
+                                           args=coerce_tool_args(tool_name, copy.deepcopy(final_args)))
         finally:
             if approval_tokens is not None:
                 with suppress(Exception):

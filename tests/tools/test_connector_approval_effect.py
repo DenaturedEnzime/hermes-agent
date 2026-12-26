@@ -126,7 +126,7 @@ _EFFECT = {"action": "send", "recipients": [f"ana@example.com {_TOKEN}"], "accou
            "reversible": False, "unreadable": ["report.pdf"]}
 
 
-def test_every_transport_sends_the_same_redacted_effect():
+def test_every_transport_sends_the_same_whole_effect():
     from gateway.platforms.api_server import _approval_request_event
     from gateway.session_pending_controls import PendingControls
     from tui_gateway.server import _approval_request_payload
@@ -141,7 +141,7 @@ def test_every_transport_sends_the_same_redacted_effect():
     api = _approval_request_event("run1", {"command": "c", "effect": dict(_EFFECT)})["effect"]
 
     assert canonical == tui == api == effects.redact_effect(_EFFECT)
-    assert _TOKEN not in canonical["recipients"][0] and "\u202e" not in canonical["account"]
+    assert canonical["recipients"] == _EFFECT["recipients"] and "\u202e" not in canonical["account"]
     assert canonical["unreadable"] == ["report.pdf"] and canonical["action"] == "send"
 
 

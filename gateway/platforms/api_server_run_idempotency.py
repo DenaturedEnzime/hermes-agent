@@ -40,6 +40,11 @@ _MIGRATIONS = {
 
 
 def _encode_status(status: dict[str, Any]) -> str:
+    if approval := status.get("approval"):  # clients approve from the live status, not from this stored one
+        from gateway.session_prompt_hooks import _redacted
+        approval = {**approval, "command": approval.get("masked_command") or approval.get("command")}
+        status = {**status, "approval": {k: _redacted(v) if k in (
+            "command", "masked_command", "description", "why", "effect", "jobs") else v for k, v in approval.items() if k != "file_diff"}}
     return json.dumps(status, sort_keys=True, separators=(",", ":"))
 
 

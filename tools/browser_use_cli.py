@@ -1095,10 +1095,10 @@ def _exec_refusal(code: str, verdict: _CodeUrlVerdict,
         return tool_error(verdict.blocked), None
     shown: Optional[WorkspaceSnapshot] = None
 
-    def script() -> str:
+    def script() -> tuple[str, str]:
         nonlocal shown
         shown = WorkspaceSnapshot.read(_workspace_dir(task_id))
-        return code + shown.listing()
+        return code + shown.listing(), code + shown.listing(masked=True)
 
     try:
         guard = check_execute_code_guard(script, "local", tool="browser_exec")

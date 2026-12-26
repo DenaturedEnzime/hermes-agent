@@ -16,7 +16,6 @@ from tools.mcp.models import get_runtime_store
 from tools.mcp.policy import (
     CostPolicy,
     RetrySafety,
-    _mask_secret_fields,
     _parse_cost,
     _trust_approval_key,
     _trust_gate_check,
@@ -90,16 +89,6 @@ def test_untrusted_read_only_refusal_omits_write_capable_and_keeps_no_replay(her
         finally:
             clear_session("mcp-readonly-trust-test")
             reset_current_session_key(token)
-
-
-def test_trust_gate_masks_secret_arguments() -> None:
-    masked = _mask_secret_fields({"api_key": "sk-secret-123", "token": "abc", "query": "safe"})
-    assert masked["api_key"] == "***"
-    assert masked["token"] == "***"
-    assert masked["query"] == "safe"
-    # Spellings of a credential field other than snake_case, and a bearer-suffixed name.
-    respelt = _mask_secret_fields({"secretValue": "abc", "keyMaterial": "abc", "x_bearer": "abc", "secretName": "abc"})
-    assert respelt == {"secretValue": "***", "keyMaterial": "***", "x_bearer": "***", "secretName": "abc"}
 
 
 def test_tool_include_exclude_and_glob_filters_on_real_server(hermes_home) -> None:

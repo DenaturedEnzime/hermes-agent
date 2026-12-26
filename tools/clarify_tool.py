@@ -122,13 +122,13 @@ def clarify_tool(questions, callback: Optional[Callable] = None) -> str:
         return tool_error(error)
     if callback is None:
         return tool_error(_UNAVAILABLE)
-    from agent.redact import redact_approval_display
+    from agent.redact import mask_approval_copy
 
     def prose(texts):
         if not texts:
             return texts
         out: list[str] = []
-        for text in (redact_approval_display(t, prose=True) for t in texts):
+        for text in (mask_approval_copy(t, prose=True) for t in texts):
             label, n = text, 1
             while label in out:  # choices that redact alike (two `***` secrets) stay distinct, so a pick maps back to its own raw
                 n += 1

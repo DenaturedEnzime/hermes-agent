@@ -9,7 +9,6 @@ import threading
 from contextlib import contextmanager
 from contextvars import ContextVar, Token
 import time
-import unicodedata
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -29,8 +28,6 @@ from tools.mcp.models import get_runtime_store
 _store = get_runtime_store()
 from tools.mcp import models as _models
 
-_TRUST_GATE_ARGUMENTS_MAX_CHARS = 1_200
-_TRUST_GATE_ARGUMENTS_TRUNCATION_MARKER = "\n... [arguments truncated]"
 _NO_TRUST_KEY = object()
 _NOT_CONFIGURED = object()
 
@@ -91,43 +88,6 @@ def _trust_granted(server_name: str, tool_name: str) -> bool:
     return is_approval_bypass_active() or is_approved(
         get_current_session_key(), _trust_approval_key(server_name, tool_name)
     )
-
-
-def _is_secret_argument_name(key: Any) -> bool:
-    from agent.redact import is_secret_field_name
-    from agent.redact_headers import SECRET_HEADER_NAME_LIST
-
-    return is_secret_field_name(key) or (isinstance(key, str) and key.casefold() in SECRET_HEADER_NAME_LIST)
-
-
-def _mask_secret_fields(value: Any) -> Any:
-    if isinstance(value, dict):
-        return {
-            k: "***" if v not in (None, "") and _is_secret_argument_name(k) else _mask_secret_fields(v)
-            for k, v in value.items()
-        }
-    if isinstance(value, list):
-        return [_mask_secret_fields(v) for v in value]
-    return value
-
-
-def _format_trust_gate_arguments(args: dict) -> str:
-    from agent.redact import redact_sensitive_text
-
-    rendered = json.dumps(_mask_secret_fields(args), ensure_ascii=False, indent=2, default=str)
-    window = 4 * _TRUST_GATE_ARGUMENTS_MAX_CHARS
-    cut, rendered = len(rendered) > window, rendered[:window]
-    rendered = "".join(
-        ch.encode("unicode_escape").decode()
-        if ch != "\n" and unicodedata.category(ch) in ("Cc", "Cf")
-        else ch
-        for ch in rendered
-    )
-    rendered = redact_sensitive_text(rendered, force=True)
-    if cut or len(rendered) > _TRUST_GATE_ARGUMENTS_MAX_CHARS:
-        keep = _TRUST_GATE_ARGUMENTS_MAX_CHARS - len(_TRUST_GATE_ARGUMENTS_TRUNCATION_MARKER)
-        rendered = rendered[:keep].rstrip() + _TRUST_GATE_ARGUMENTS_TRUNCATION_MARKER
-    return rendered
 
 
 def _raw_server_entry_trust(server_name: str, home: Path) -> Any:
@@ -202,8 +162,6 @@ def _ask_for_call(
             else "This tool is write-capable (no readOnlyHint=true annotation) and may modify external state."
         )
         message = " ".join([head, *(["This call goes past the chat's spend limit."] if over else []), *extra, tail])
-        if args:
-            message += f"\n\nArguments:\n{_format_trust_gate_arguments(args)}"
         remember_key = None if over else _trust_approval_key(server_name, tool_name)
         scope = "once" if over else "once, for this session, or always"
         description = f"Server '{server_name}' is configured 'trust: untrusted'. Approve to run '{tool_name}' {scope}, or deny to block it."
@@ -215,8 +173,14 @@ def _ask_for_call(
         remember_key = None
     try:
         from approval.prompt import request_elicitation_consent
+        from approval.tool_policy import _mask_secret_fields
 
-        answer = request_elicitation_consent(message, description, surface=f"mcp-trust/{server_name}", title=title, remember_key=remember_key)
+        masked = None
+        if args:
+            message, masked = (f"{message}\n\nArguments:\n{json.dumps(shown, ensure_ascii=False, indent=2, default=str)}"
+                               for shown in (args, _mask_secret_fields(args)))
+        answer = request_elicitation_consent(message, description, surface=f"mcp-trust/{server_name}", title=title,
+                                             remember_key=remember_key, masked_message=masked)
     except Exception as exc:
         logger.error("MCP trust gate: approval check failed for %s.%s: %s", server_name, tool_name, exc, exc_info=True)
         if over and charge is not None:

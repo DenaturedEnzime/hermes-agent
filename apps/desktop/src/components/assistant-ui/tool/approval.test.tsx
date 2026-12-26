@@ -88,10 +88,10 @@ describe('PendingApprovalStack', () => {
     expect(handleApprovalKey(new KeyboardEvent('keydown', { key: 'Enter', cancelable: true }))).toBe(false)
   })
 
-  it('renders the description instead of a synthetic plugin-rule placeholder', () => {
+  it('renders the description beside a synthetic plugin-rule placeholder', () => {
     // A pre_tool_call plugin returning {"action": "approve"} escalates through
-    // the same gate with a synthetic display target; the real command lives in
-    // the description. The card must show what would actually run.
+    // the same gate with a synthetic display target, and its reason is in the
+    // description. A real command can start like that target, so both show.
     setRequest('<terminal> (plugin approval rule)', undefined, { requestId: 'apr-synth' })
     // setRequest stamps a generic description; overwrite with the plugin one.
     $approvalRequest.get() &&
@@ -105,7 +105,7 @@ describe('PendingApprovalStack', () => {
 
     expect(screen.getByText(/Plugin requires approval for terminal: run/)).toBeTruthy()
     expect(screen.getByText(/pwd/)).toBeTruthy()
-    expect(screen.queryByText(/plugin approval rule/)).toBeNull()
+    expect(screen.getByText(/plugin approval rule/)).toBeTruthy()
   })
 
   it('shows a file write as its diff; without one (an older backend) the command text stays', () => {

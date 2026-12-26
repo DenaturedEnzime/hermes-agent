@@ -37,6 +37,7 @@ def watch_card(adapter, prompt: ExecApprovalPrompt, chat_id: str, message_id: Op
     """Retire a delivered button card once its request ends without a tap. ``live`` is false once a tap has the
     card: that tap draws the outcome. Runs on the adapter's loop. A timeout is left to
     ``register_timeout_notice``, which names the window that passed."""
+    from agent.redact import mask_approval_copy
     from approval.gate import observe_gateway_settle
 
     request_id, loop = prompt.request_id, asyncio.get_running_loop()
@@ -47,11 +48,13 @@ def watch_card(adapter, prompt: ExecApprovalPrompt, chat_id: str, message_id: Op
         if reason != "timeout":
             notice = approval_expired_text(
                 "approval.summary.cancelled", request_id=request_id, noun=t("approval.noun.command"))
-            flagged = "" if is_prose_kind() else prompt.description
+            # Too late to approve from, so secrets are masked
+            command = mask_approval_copy(prompt.pending.data.get("masked_command") or prompt.command, force=True)
+            flagged = "" if is_prose_kind() else mask_approval_copy(prompt.description, force=True)
             for delay in (0, *_CARD_EDIT_RETRY_DELAYS_S):
                 await asyncio.sleep(delay)
                 if not live() or await _edit_card(
-                        adapter, chat_id, message_id, notice, prompt.command, flagged, metadata=prompt.metadata):
+                        adapter, chat_id, message_id, notice, command, flagged, metadata=prompt.metadata):
                     break
             else:
                 return  # the buttons are still there: a later tap draws the outcome
@@ -73,9 +76,10 @@ def register_timeout_notice(
     delivered BUTTON card's id when the adapter returned one, so the card itself is edited in place
     (which also drops its buttons). The plain-text prompt passes ``None``: it has no buttons to
     drop and rewriting it would erase the record of what was asked. ``command`` is the
-    already-redacted command shown to the user. The notice is skipped when the run is no longer
+    command shown to the user. The notice is skipped when the run is no longer
     current (``ctx._run_still_current``).
     """
+    from agent.redact import mask_approval_copy
     from approval.gate import register_gateway_settle
 
     request_id = approval_data.get("request_id")
@@ -89,7 +93,9 @@ def register_timeout_notice(
         timeout_s = approval_timeout_seconds()
     kind = approval_kind_of(approval_data)
     # A schedule card's body already is the description: repeating it as "why it was flagged" says nothing.
-    flagged = "" if is_prose_kind(kind) else approval_data.get("description") or ea_default_reason_text()
+    # Too late to approve from, so secrets are masked
+    command = mask_approval_copy(approval_data.get("masked_command") or command, force=True)
+    flagged = "" if is_prose_kind(kind) else mask_approval_copy(approval_data.get("description"), force=True) or ea_default_reason_text()
 
     def settle(reason: str) -> None:
         if reason != "timeout":

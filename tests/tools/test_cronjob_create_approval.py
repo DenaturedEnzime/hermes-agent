@@ -685,9 +685,7 @@ def test_a_script_job_gets_its_own_card_even_after_always_allow(cron_store, monk
     assert result["declined"] is True and not cron_store.load_jobs()
 
 
-def test_a_batched_cards_job_rows_are_redacted_before_they_leave_the_gate(cron_store, monkeypatch):
-    """Greptile: command and description were redacted but each job row's summary (the whole prompt)
-    went out raw, e.g. down the managed worker's control pipe."""
+def test_a_batched_cards_job_rows_show_the_whole_prompt(cron_store, monkeypatch):
     import contextvars
     import threading
     from approval import gate
@@ -714,7 +712,7 @@ def test_a_batched_cards_job_rows_are_redacted_before_they_leave_the_gate(cron_s
     finally:
         gate.unregister_gateway_notify(key)
     assert prompts and prompts[0]["jobs"] and not cron_store.load_jobs()
-    assert secret not in json.dumps(prompts[0]["jobs"])
+    assert secret in json.dumps(prompts[0]["jobs"])
 
 
 @pytest.mark.parametrize("schedule, warned", [("every 2m", True), ("in 1m", True), ("daily, 12h away", False)])

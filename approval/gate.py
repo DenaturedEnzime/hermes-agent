@@ -14,6 +14,7 @@ call time; sibling-defined names are imported from their defining module.
 from dataclasses import dataclass
 import hashlib
 import importlib
+import json
 import logging
 import os
 import threading
@@ -1159,8 +1160,8 @@ class _GateSpec:
     transport: bool           # offer the selected plugin transport first
     user_approved: bool       # human approval resets the denial tally
     redact_cli: bool          # CLI prompt + hooks see the redacted copy
-    pending_keys: bool        # pending fallback: redacted ``pending_approval`` shape (True)
-                              # vs raw ``approval_required`` (False)
+    pending_keys: bool        # pending fallback: ``pending_approval`` shape (True)
+                              # vs ``approval_required`` (False)
     # Message templates. ``{breaker}`` = the denial circuit-breaker addendum,
     # read only where a template shows it (reading it logs when tripped).
     notify_failed: str
@@ -1317,7 +1318,8 @@ def _smart_gate(spec: _GateSpec, command: str, description: str, pattern_key: st
     }, True
 
 
-def _human_decision(spec: _GateSpec, *, command: str, description: str, pattern_key: str, preview=None, **ask) -> dict:
+def _human_decision(spec: _GateSpec, *, command: str, description: str, pattern_key: str, preview=None,
+                    masked_command: str | None = None, **ask) -> dict:
     """The shared decision point every gate reaches once a human would be asked: a detached fork
     (background review, side question, plugin fork) keeps the calling session's CLI/gateway
     context, but nobody watches it, so its request is denied here, before any transport, notifier,
@@ -1332,14 +1334,18 @@ def _human_decision(spec: _GateSpec, *, command: str, description: str, pattern_
     if refusal := preapproved.refuse(ask["session_key"], kind=spec.noun,
                                      target=command if spec.noun == "command" else description):
         return _denied(refusal, pattern_key=pattern_key, description=description, outcome="preapproved", noun=spec.noun)
-    shown, file_diff = preview(command) if preview is not None else (command, None)
-    return _ask_human(spec, command=shown, file_diff=file_diff, description=description, pattern_key=pattern_key, **ask)
+    file_diff = None
+    if preview is not None:
+        command, masked_command, file_diff = preview()
+    return _ask_human(spec, command=command, masked_command=masked_command, file_diff=file_diff, description=description,
+                      pattern_key=pattern_key, **ask)
 
 
 def _ask_human(spec: _GateSpec, *, command: str, description: str,
                pattern_key: str, pattern_keys: list[str],
                session_key: str, approval_callback, is_cli: bool, is_gateway: bool,
                is_ask: bool, smart: bool = False, pending_body=None, runs_on: str | None = None,
+               masked_command: str | None = None,
                why=None, boundary=None, effect=None, once_only: bool = False,
                kind: str = "command", jobs: Optional[list] = None, file_diff: dict | None = None) -> dict:
     """Ask a human (after the optional guardian-LLM step) and turn the answer into the gate result.
@@ -1361,13 +1367,17 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
     work) skips the guardian: its APPROVE is not the consent of the person who owns that work
     (#141346). The human answer then covers this one command; session/always are not offered.
 
+    ``masked_command`` replaces ``command`` everywhere but in the prompt, if masking that wouldn't be enough.
+
     ``why`` is a thunk for what the asking chat's and profile's saved choices already say about the
     command (:func:`_saved_choice_context`), built only once a human is asked; every surface shows
     it as one line saying which policy asked. ``once_only`` asks for the same one-call answer from
     the caller (a connector effect whose recipients or account the card could not name).
     """
-    from agent.redact import redact_approval_display
+    from agent.redact import ShellCommand, mask_approval_copy, redact_approval_display
 
+    # For all but the prompt itself
+    copied_command = masked_command or (ShellCommand(command) if spec.noun == "command" else command)
     smart_denied = False
     manual_only = not SMART_MANUAL_ONLY_DESCRIPTIONS.isdisjoint(pattern_keys)
     if smart and not manual_only:
@@ -1428,6 +1438,7 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
         attempt = _present_with_selected_transport(
             command=command, description=description, pattern_key=pattern_key, pattern_keys=pattern_keys,
             session_key=session_key, allow_session=not one_shot, allow_permanent=allow_permanent,
+            masked_command=masked_command,
             surface=approval_context.gateway_approval_surface() if (is_gateway or is_ask) else "cli",
             is_command=spec.noun == "command",
         )
@@ -1443,8 +1454,7 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
     # Gateway/async approval: block the agent thread until /approve or /deny, mirroring the CLI's synchronous input()
     # flow. The agent never sees "approval_required" here — it gets output or a definitive BLOCKED.
     if is_gateway or is_ask:
-        # Redacted copies for user-visible rendering only (the gateway paints them into Discord/Slack); the raw
-        # command still executes after approval and persistence keys off pattern_key.
+        # Only for showing them; the raw command executes after approval and persistence keys off pattern_key.
         display_command = redact_approval_display(command, is_command=spec.noun == "command")
         display_description = redact_approval_display(description)
         notify_cb = _gateway_notify_cb(session_key)
@@ -1455,6 +1465,8 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
                 boundary=boundary() if boundary and runs_on else None,
                 why=redact_approval_display(why_text), effect=effect.to_wire() if effect is not None else None, file_diff=file_diff,
             )
+            if masked_command:
+                data["masked_command"] = redact_approval_display(masked_command)
             data.update(_kind_field(kind, [{**job, "name": redact_approval_display(str(job.get("name") or "")),
                                              "summary": redact_approval_display(str(job.get("summary") or ""))}
                                             for job in jobs or ()]))
@@ -1494,11 +1506,10 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
         if not _should_fall_through_to_cli_approval(
             is_cli=is_cli, approval_callback=approval_callback, notify_cb=notify_cb,
         ):
-            if not spec.pending_keys:
-                display_command, display_description = command, description
+            # Nobody can approve from this result, and the model gets it
             return _pending_result(
-                spec, session_key, command=display_command, description=display_description, pattern_key=pattern_key,
-                pattern_keys=pattern_keys, body=pending_body, smart_denied=smart_denied, gateway=is_gateway,
+                spec, session_key, command=mask_approval_copy(copied_command), description=mask_approval_copy(description),
+                pattern_key=pattern_key, pattern_keys=pattern_keys, body=pending_body, smart_denied=smart_denied, gateway=is_gateway,
                 one_shot=one_shot,
             )
 
@@ -1507,13 +1518,13 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
     if spec.redact_cli:
         prompt_command = redact_approval_display(command)
         prompt_description = redact_approval_display(description)
-    hook_kwargs = dict(command=prompt_command, description=prompt_description, pattern_key=pattern_key,
+    hook_kwargs = dict(command=copied_command, description=prompt_description, pattern_key=pattern_key,
                        pattern_keys=list(pattern_keys), session_key=session_key, surface="cli")
     approval_context._fire_approval_hook("pre_approval_request", **hook_kwargs)
     choice = prompt_dangerous_approval(prompt_command, prompt_description, allow_permanent=allow_permanent,
                                        allow_session=not one_shot, smart_denied=smart_denied, kind=kind, jobs=jobs,
                                        approval_callback=approval_callback, why=why_text, pattern_key=pattern_key,
-                                       is_command=spec.noun == "command")
+                                       is_command=spec.noun == "command", masked_command=masked_command)
     approval_context._fire_approval_hook("post_approval_response", **hook_kwargs, choice=choice)
     if choice == "timeout":
         return deny(spec.cli_timeout, "timeout")
@@ -1590,7 +1601,8 @@ def _run_approval_gate(
     (default ``[pattern_key]``) are what a session/always answer persists. ``require_human`` (an
     explicit ``approvals.tools: ask`` rule): neither yolo / mode=off nor an unattended approve-mode
     answers it, nor an automated callback marked ``_is_auto_approve``; only a person does, else it blocks.
-    ``once_only`` offers neither session nor always. ``preview(display_target)`` -> ``(prompt text, file_diff)``.
+    ``once_only`` offers neither session nor always. ``preview()`` builds what is
+    shown in place of ``display_target``: ``(prompt text, masked text or None, file_diff)``.
     """
     # Hardline blocks are the caller's job BEFORE this gate, so yolo here only skips the recoverable approval layer.
     # ``approvals.mode: off`` is the third bypass source (the Desktop "Approvals: off" toggle writes it); the shell
@@ -1718,8 +1730,16 @@ def check_dangerous_command(command: str, env_type: str,
     return _command_guards(command, env_type, approval_callback, has_host_access, use_prepared=False)
 
 
+def _call_shown(label: str, args: dict) -> tuple[str, str, None]:
+    """*label* and all of a call's arguments: for the person asked, and masked for everyone else."""
+    from approval.tool_policy import _mask_secret_fields  # health: allow PLC0415 -- it imports this module
+    shown, masked = (f"{label}\n{json.dumps(shown, ensure_ascii=False, indent=2, default=str)}"
+                     for shown in (args, _mask_secret_fields(args)))
+    return shown, masked, None
+
+
 def request_tool_approval(tool_name: str, reason: str, *, rule_key: str = "", approval_callback=None,
-                          effect=None, changed_call: str = "") -> dict:
+                          effect=None, changed_call: str = "", args: dict | None = None) -> dict:
     """Escalate an arbitrary tool call to the human-approval gate.
 
     Entry point for a plugin ``pre_tool_call`` hook returning ``{"action": "approve", ...}``:
@@ -1728,7 +1748,8 @@ def request_tool_approval(tool_name: str, reason: str, *, rule_key: str = "", ap
     the LLM cannot skip it. Cron honors ``approvals.cron_mode``; any OTHER non-interactive
     context without an approval bridge fails CLOSED. ``rule_key`` controls the ``[a]lways``
     allowlist grain; when empty it is ``tool_name`` + a hash of ``reason`` so DISTINCT reasons
-    on the same tool persist independently. Returns the ``check_dangerous_command`` result shape.
+    on the same tool persist independently. ``args`` are the call's arguments, shown in the prompt.
+    Returns the ``check_dangerous_command`` result shape.
 
     ``effect`` (``tools/connectors/effects.py::Effect``) is what a connector call will do, read from
     its arguments: the card shows it, and its fingerprint joins the rule key, so a session or
@@ -1747,6 +1768,7 @@ def request_tool_approval(tool_name: str, reason: str, *, rule_key: str = "", ap
         changed_call = f"Changed by a plugin; these values will run:\n{changed_call}"
     grant_key = f"{rule_key}#{effect.fingerprint()}" if effect is not None else rule_key
     subject = f"Tool '{tool_name}' requires approval ({description})"
+    target = changed_call or f"<{tool_name}> (plugin approval rule)"
     # A plugin escalates when a person has to decide, so the unattended block offers neither another
     # route nor the approvals.<ctx>_mode: approve switch the agent could flip itself; it points at the
     # user (#132507). ``rule_key`` is read after the derivation above: the identity ``pattern_key`` carries.
@@ -1759,8 +1781,8 @@ def request_tool_approval(tool_name: str, reason: str, *, rule_key: str = "", ap
         # Namespaced so plugin-rule approvals share the allowlist machinery without ever colliding with a real
         # command pattern key; the display target is a synthetic label for the display/allowlist layer.
         pattern_key=f"plugin_rule:{grant_key}", description=description,
-        display_target=changed_call or f"<{tool_name}> (plugin approval rule)", approval_callback=approval_callback,
-        subject=subject,
+        display_target=target, preview=(lambda: _call_shown(target, args)) if args else None,
+        approval_callback=approval_callback, subject=subject,
         single_query_deny_message=plugin_deny(_SINGLE_QUERY_CTX.clause),
         cron_deny_message=plugin_deny(_CRON_CTX.clause),
         unattended_deny_message=plugin_deny(_unattended_clause()),
@@ -1894,15 +1916,15 @@ def _is_local_viewer_turn() -> bool:
             and _gateway_notify_cb(get_current_session_key()) is not None)
 
 
-def check_execute_code_guard(code: str | Callable[[], str], env_type: str, has_host_access: bool = False,
+def check_execute_code_guard(code: str | Callable[[], tuple[str, str]], env_type: str, has_host_access: bool = False,
                              tool: str = "execute_code") -> dict:
     """Approve an execute_code script before its child process is spawned.
 
     ``tool="browser_exec"`` applies the same gate to browser_exec's harness script, which runs
     on this host whatever the terminal backend (pass ``env_type="local"``), under its own key.
-    ``code`` may be a callable that builds the text to assess and show (browser_exec's code plus the
-    workspace files its harness loads); it is called only where someone is asked (a person or the
-    smart approver), never under a configured decision or an earlier grant, and may raise to refuse the call
+    ``code`` may be a callable that builds the text for the person asked and a masked one for everyone else
+    (browser_exec's code plus the workspace files its harness loads). If they differ, the smart approver can't tell
+    what runs, so a person decides. It is called only where someone is asked (a person or the smart approver), never under a configured decision or an earlier grant, and may raise to refuse the call
     (#157913).
 
     The script can call ``subprocess``/``os.system``/``ctypes`` directly, none of which pass
@@ -1962,19 +1984,20 @@ def check_execute_code_guard(code: str | Callable[[], str], env_type: str, has_h
 
     # Built only past the early-return gates (a grant included) so common paths don't copy a potentially-large script
     # into this string, and a callable script is built only where someone is asked.
-    script = code if isinstance(code, str) else code()
-    command = f"{tool} <<'PY'\n{script}\nPY"
+    shown, script = (code, code) if isinstance(code, str) else code()
+    command, masked_command = (f"{tool} <<'PY'\n{text}\nPY" for text in (shown, script))
 
     # Smart mode: an APPROVE only suppresses the redundant whole-script prompt; the per-call terminal() guards still
-    # run independently. The gateway renders the pending payload to Discord/Slack, so the script body is redacted for
-    # display; the raw code is what gets assessed and run.
-    from agent.redact import redact_approval_display
+    # run independently. The model gets the pending payload, so secrets are masked in it; the raw code is what gets
+    # assessed and run.
+    from agent.redact import mask_approval_copy
     return _human_decision(
         gate_spec, command=command, description=description, pattern_key=pattern_key,
         pattern_keys=[pattern_key], session_key=session_key,
         approval_callback=approval_callback, is_cli=is_cli, is_gateway=is_gateway, is_ask=is_ask,
-        smart=approval_mode == "smart",
-        pending_body=lambda: f"**Code:**\n```python\n{redact_approval_display(script)}\n```",
+        smart=approval_mode == "smart" and shown == script,
+        masked_command=masked_command if shown != script else None,
+        pending_body=lambda: f"**Code:**\n```python\n{mask_approval_copy(script)}\n```",
         runs_on=env_type, boundary=lambda: card_boundary(env_type, has_host_access),
     )
 

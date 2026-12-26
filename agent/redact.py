@@ -17,8 +17,8 @@ from urllib.parse import unquote_plus
 # drift: a blocked file_tools read that falls back to ``cat`` is still caught.
 from agent.file_safety import is_project_env_basename
 from agent.redact_approval_display import (  # the display names are re-exported: callers import them from agent.redact
-    SUBSTITUTION_MARK, ShellCommand, is_glued_substitution, literal_part, mask_around_substitutions, redact_approval_display,
-    sanitize_command_for_display)
+    SUBSTITUTION_MARK, ShellCommand, is_glued_substitution, literal_part, mask_approval_copy, mask_around_substitutions,
+    redact_approval_display, sanitize_command_for_display)
 from agent.redact_command_segments import _command_segments
 from agent.redact_connstr import _CONNSTR_SECRET_KEY_RE, _KV_CONNSTR_GATE_RE, _redact_kv_connection_strings
 from agent.redact_control_split import mask_control_split_tokens, mask_prefix_matches

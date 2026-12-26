@@ -39,8 +39,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
 
-from agent.redact import (REDACT_WALK_DEPTH_MARKER, REDACT_WALK_MAX_DEPTH, is_secret_field_name,
-                          redact_approval_display)
+from agent.redact import REDACT_WALK_DEPTH_MARKER, REDACT_WALK_MAX_DEPTH, is_secret_field_name, mask_approval_copy
 from approval.gate import _run_approval_gate
 from approval import context as approval_context
 from hermes_cli.config_read_errors import FailedConfigRead
@@ -243,7 +242,7 @@ def _evaluate_or_unavailable(tool_name: str, args: Any) -> tuple[str | None, lis
 def explain_tool_call(tool_name: str, args: Any) -> dict:
     """Dry-run preview of the decision for one call: never prompts, persists or runs anything.
     An unusable policy previews as ``deny`` with the reason, exactly as the runtime would block.
-    ``invocation`` is the call as an approval prompt would show it (redacted, truncated)."""
+    ``invocation`` is the call with its secrets masked, truncated."""
     invocation = _display_invocation(tool_name, args)
     try:
         verb, deciding, matched = _evaluate_or_unavailable(tool_name, args)
@@ -327,6 +326,10 @@ def _is_credential_name(name: str) -> bool:
     return is_secret_field_name(name) or name.casefold().endswith(("authorization", "cookie", "passphrase"))
 
 
+def _invocation(tool_name: str, args: Any) -> str:
+    return f"{tool_name} {json.dumps(args, sort_keys=True, ensure_ascii=False, default=str)}"
+
+
 def _display_invocation(tool_name: str, args: Any) -> str:
     return _format_invocation(tool_name, _mask_secret_fields(args))
 
@@ -335,8 +338,7 @@ def _format_invocation(tool_name: str, masked_args: Any) -> str:
     """``masked_args`` went through :func:`_mask_secret_fields` once, as the whole call: a part of the call can
     lack the label that marks its value, and a second pass would mask the host a record still shows."""
     # Redact the whole serialization first: a cut through a secret leaves a fragment the patterns miss.
-    shown = redact_approval_display(json.dumps(masked_args, sort_keys=True, ensure_ascii=False, default=str),
-                                    force=True)
+    shown = mask_approval_copy(json.dumps(masked_args, sort_keys=True, ensure_ascii=False, default=str), force=True)
     if len(shown) > _DISPLAY_ARGS_CHARS:
         shown = shown[:_DISPLAY_ARGS_CHARS] + f"… ({len(shown)} chars)"
     return f"{tool_name} {shown}"
@@ -354,6 +356,7 @@ def _ask(tool_name: str, args: Any, approval_callback, rules: str) -> str | None
     result = _run_approval_gate(
         pattern_key=f"tool_policy:{tool_name}:{_invocation_digest(tool_name, args)}",
         description=description, display_target=_display_invocation(tool_name, args),
+        preview=lambda: (_invocation(tool_name, args), _invocation(tool_name, _mask_secret_fields(args)), None),
         approval_callback=approval_callback, subject=f"Tool '{tool_name}' requires approval ({description})",
         advice="Find an alternative approach.", require_human=True,
         autoapprove_log_prefix=f"approvals.tools ask for '{tool_name}'",

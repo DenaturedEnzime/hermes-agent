@@ -78,6 +78,9 @@ def _fire_approval_hook(hook_name: str, **kwargs) -> None:
             kwargs.setdefault("session_id", _approval_session_id.get())
         if _approval_tool_name.get():
             kwargs.setdefault("tool_name", _approval_tool_name.get())
+        # Observers don't approve anything, so secrets are masked for them
+        from agent.redact import mask_approval_copy
+        kwargs.update({k: mask_approval_copy(kwargs[k], force=True) for k in ("command", "description") if k in kwargs})
         invoke_hook(hook_name, **kwargs)
     except Exception as exc:
         # invoke_hook() swallows per-callback errors; this is the dispatch layer itself failing.

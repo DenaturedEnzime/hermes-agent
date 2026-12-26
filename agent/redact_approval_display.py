@@ -95,8 +95,8 @@ _GUARD = "| "
 class ShellCommand(str):
     """Display text of a shell command, tagged by whoever knows the action type; other text is never read as
     shell. ``masked``: already masked, and masking it again would take the next command for part of a value.
-    ``source``: the original text, when it was masked without ``force``. A surface that asks for ``force`` masks
-    that instead, once (``forced``), and not at the gate, whose decision must not depend on it.
+    ``source``: the original text, when it was masked without ``force`` or only made fit to show. A surface that asks
+    for ``force`` masks that instead, once (``forced``), and not at the gate, whose decision must not depend on it.
     Any copy that loses the tag (JSON, formatting) is masked again as plain text."""
     __slots__ = ("forced", "masked", "source")
 
@@ -412,18 +412,31 @@ def _redact_piece(text: str, start: int, end: int, substitutions: list[tuple[int
 
 
 def redact_approval_display(text: str | None, *, force: bool = False, prose: bool = False, is_command: bool = False) -> str:
-    """Secret redaction plus :func:`sanitize_command_for_display`, for every approval surface. Only a shell
-    command (*is_command*, or tagged :class:`ShellCommand`) is read as shell, and it is masked once."""
+    """What someone approves from: the text as it is, plus :func:`sanitize_command_for_display`.
+
+    It masks nothing, despite its name and whatever ``force`` says: whoever wrote a command could give code the shape
+    of a secret, or store it as one, to hide it. Plugins call it by this name with those arguments. Copies that nobody
+    approves from, such as those for hooks, results and stored status, go through :func:`mask_approval_copy` instead."""
+    source = str(text or "")
+    shown = sanitize_command_for_display(source, prose=prose)
+    if isinstance(text, ShellCommand):
+        return ShellCommand(shown, masked=text.masked, source=source if text.source is None else text.source)
+    return ShellCommand(shown, source=source) if is_command else shown
+
+
+def mask_approval_copy(text: str | None, *, force: bool = False, prose: bool = False, is_command: bool = False) -> str:
+    """Secret redaction plus :func:`sanitize_command_for_display`, for copies of a prompt that nobody approves from.
+    Only a shell command (*is_command*, or tagged :class:`ShellCommand`) is read as shell, and it is masked once."""
     from agent.redact import _redact_enabled, _redact_exact_values, redact_sensitive_text
     if isinstance(text, ShellCommand) and text.masked:
         if not force or text.source is None:
             return ShellCommand(_redact_exact_values(text), masked=True, source=text.source)
         if text.forced is None:
-            text.forced = redact_approval_display(text.source, force=True, prose=prose, is_command=True)
+            text.forced = mask_approval_copy(text.source, force=True, prose=prose, is_command=True)
         return ShellCommand(_redact_exact_values(text.forced), masked=True)
     if not (is_command or isinstance(text, ShellCommand)):
         return sanitize_command_for_display(redact_sensitive_text(str(text or ""), force=force), prose=prose)
-    source, masked = str(text or ""), force or _redact_enabled()
+    source, masked = getattr(text, "source", None) or str(text or ""), force or _redact_enabled()
     shown = redact_shell_text(source, lambda t: redact_sensitive_text(t, force=force, command=True),
                               lambda t: redact_sensitive_text(t, force=force))
     return ShellCommand(sanitize_command_for_display(shown, prose=prose), masked=masked,

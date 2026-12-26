@@ -1,8 +1,8 @@
-"""An approval card hides a command's secrets and shows everything that runs (#162644)."""
+"""The copies of a command that plugins and logs get hide its secrets and show everything that runs (#162644)."""
 
 import pytest
 
-from agent.redact import redact_approval_display
+from agent.redact import mask_approval_copy
 
 S = "S3cretPassw0rd!x"
 V = "AbCd1234EfGh5678Zz"
@@ -18,7 +18,7 @@ V = "AbCd1234EfGh5678Zz"
     "((1<<4)); export DB_PASSWORD={S}; rm y", "mysql --user=$(whoami) --password=$(echo {S})",
 ])
 def test_a_masked_secret_keeps_the_rest_of_the_command(command):
-    assert redact_approval_display(command.replace("{S}", S), force=True, is_command=True) == command.replace("{S}", "***")
+    assert mask_approval_copy(command.replace("{S}", S), force=True, is_command=True) == command.replace("{S}", "***")
 
 
 @pytest.mark.parametrize("command, shown", [
@@ -36,11 +36,11 @@ def test_a_masked_secret_keeps_the_rest_of_the_command(command):
         "for i in $(seq 1 3); do echo $i; done", "a=$(date +%s); key=value; echo `whoami`", "echo 'unterminated; $(ls", "echo $(date) $(echo release)")),
 ])
 def test_what_is_not_a_boundary_stays_hidden_and_what_runs_stays_visible(command, shown):
-    assert redact_approval_display(command, force=True, is_command=True) == shown
+    assert mask_approval_copy(command, force=True, is_command=True) == shown
 
 
 def test_text_that_is_not_a_command_is_not_split():
-    assert redact_approval_display(f"DB_PASSWORD={S};tail", force=True) == "DB_PASSWORD=***"
+    assert mask_approval_copy(f"DB_PASSWORD={S};tail", force=True) == "DB_PASSWORD=***"
 
 
 @pytest.mark.parametrize("command, shown", [
@@ -57,7 +57,7 @@ def test_text_that_is_not_a_command_is_not_split():
         "SSH_AUTH_SOCK=$(ls /tmp/ssh-*/agent.*) git push", "ls build-$(hostname)/out")),
 ])
 def test_a_token_written_next_to_a_substitution_is_hidden(command, shown):
-    assert redact_approval_display(command.replace("{S}", "AbCd1234EfGh5678Zz"), force=True, is_command=True) == shown
+    assert mask_approval_copy(command.replace("{S}", "AbCd1234EfGh5678Zz"), force=True, is_command=True) == shown
 
 
 @pytest.mark.parametrize("command, shown", [
@@ -75,7 +75,7 @@ def test_a_token_written_next_to_a_substitution_is_hidden(command, shown):
         "API_KEY_FILE=${HOME}/.config/app/key.json; rm x", "cd ${ROOT:-/srv/Build2024Release9Final}; rm x")),
 ])
 def test_a_literal_in_a_variable_reference_is_hidden(command, shown):
-    assert redact_approval_display(command.replace("{S}", "AbCd1234EfGh5678Zz"), force=True, is_command=True) == shown
+    assert mask_approval_copy(command.replace("{S}", "AbCd1234EfGh5678Zz"), force=True, is_command=True) == shown
 
 
 @pytest.mark.parametrize("command", [
@@ -83,7 +83,7 @@ def test_a_literal_in_a_variable_reference_is_hidden(command, shown):
     "echo ${HERMES_SUB_0} ${HERMES_000_0} ${HERMES_001_0} $(date)", "API_TOKEN=${HERMES_SUB_0}; a=$(echo ${HERMES_SUB_0})",
 ])
 def test_a_variable_named_like_a_stand_in_is_shown_as_written(command):
-    assert redact_approval_display(command, force=True, is_command=True) == command
+    assert mask_approval_copy(command, force=True, is_command=True) == command
 
 
 _IN_A_VALUE = {
@@ -115,7 +115,7 @@ _IN_A_VALUE = {
 ])
 def test_a_literal_echoed_into_a_masked_value_is_hidden(context, run, shown):
     command = _IN_A_VALUE[context] % run.replace("{S}", "AbCd1234EfGh5678Zz")
-    card = redact_approval_display(command, force=True, is_command=True)
+    card = mask_approval_copy(command, force=True, is_command=True)
     assert "AbCd1234EfGh5678Zz" not in card
     assert shown in card  # in place, or in the note that says what a masked value runs
     assert "; rm -rf build" in card
@@ -123,7 +123,7 @@ def test_a_literal_echoed_into_a_masked_value_is_hidden(context, run, shown):
 
 @pytest.mark.parametrize("command", ["ls $(echo src tests | tr ' ' /)", "git commit -m \"$(printf '%s\\n' one two)\""])
 def test_an_echo_that_feeds_no_secret_is_unchanged(command):
-    assert redact_approval_display(command, force=True, is_command=True) == command
+    assert mask_approval_copy(command, force=True, is_command=True) == command
 
 
 @pytest.mark.parametrize("command", ["DB_PASSWORD=" + "$(echo a)b" * 800, "echo " + "$(echo a) " * 2000, "$(" * 20000])
@@ -132,10 +132,10 @@ def test_a_command_with_too_many_pieces_is_masked_whole(command, monkeypatch):
     masked = []
     real = redact.redact_credential_shapes
     monkeypatch.setattr(redact, "redact_credential_shapes", lambda text, **kw: masked.append(len(text)) or real(text, **kw))
-    shown = redact_approval_display(command, force=True, is_command=True)
+    shown = mask_approval_copy(command, force=True, is_command=True)
     # Counted, not timed: without a bound the first two mask over 10 million characters.
     assert sum(masked) < 1_500_000
-    assert shown == redact_approval_display(command, force=True)
+    assert shown == mask_approval_copy(command, force=True)
 
 
 @pytest.mark.parametrize("command", [
@@ -152,7 +152,7 @@ def test_a_command_with_too_many_pieces_is_masked_whole(command, monkeypatch):
     "echo `date` && API_KEY= rm -rf build",
 ])
 def test_an_empty_assignment_keeps_the_program_visible(command):
-    assert redact_approval_display(command, force=True, is_command=True) == command
+    assert mask_approval_copy(command, force=True, is_command=True) == command
 
 
 @pytest.mark.parametrize("command, shown", [
@@ -164,7 +164,7 @@ def test_an_empty_assignment_keeps_the_program_visible(command):
      "echo $(date) && host=db password=*** rm -rf build"),
 ])
 def test_a_guarded_piece_keeps_the_program_visible(command, shown):
-    assert redact_approval_display(command, force=True, is_command=True) == shown
+    assert mask_approval_copy(command, force=True, is_command=True) == shown
 
 
 @pytest.mark.parametrize("text, shown", [
@@ -174,12 +174,12 @@ def test_a_guarded_piece_keeps_the_program_visible(command, shown):
     ("DB_PASSWORD= correct horse battery", "DB_PASSWORD=*** horse battery"),
 ])
 def test_plain_text_after_a_space_still_masks_the_value(text, shown):
-    assert redact_approval_display(text, force=True) == shown
+    assert mask_approval_copy(text, force=True) == shown
 
 
 @pytest.mark.parametrize("command", ["API_KEY = s3cr3tvalue", "API_KEY =value", "API_KEY=s3cr3tvalue"])
 def test_a_value_after_the_equals_sign_is_still_hidden(command):
-    assert redact_approval_display(command, force=True, is_command=True) == "API_KEY=***"
+    assert mask_approval_copy(command, force=True, is_command=True) == "API_KEY=***"
 
 
 @pytest.mark.parametrize("command, shown", [
@@ -193,7 +193,7 @@ def test_a_value_after_the_equals_sign_is_still_hidden(command):
     ("DB_PASSWORD=\n  CorrectHorse9Battery", "DB_PASSWORD=***"),
 ])
 def test_a_secret_pasted_below_an_empty_key_is_still_hidden(command, shown):
-    assert redact_approval_display(command, force=True, is_command=True) == shown
+    assert mask_approval_copy(command, force=True, is_command=True) == shown
 
 
 @pytest.mark.parametrize("command, shown", [
@@ -212,7 +212,7 @@ def test_a_secret_pasted_below_an_empty_key_is_still_hidden(command, shown):
     ("cat <<EOF > notes.txt\nplain words here\nEOF", "cat <<EOF > notes.txt\nplain words here\nEOF"),
 ])
 def test_a_here_document_body_is_masked_as_config(command, shown):
-    assert redact_approval_display(command, force=True, is_command=True) == shown
+    assert mask_approval_copy(command, force=True, is_command=True) == shown
 
 
 @pytest.mark.parametrize("command, shown", [
@@ -235,7 +235,7 @@ def test_a_here_document_body_is_masked_as_config(command, shown):
      "printf '%s\\n' 'API_KEY=***' > .env"),
 ])
 def test_plain_spans_are_masked_once(command, shown):
-    assert redact_approval_display(command, force=True, is_command=True) == shown
+    assert mask_approval_copy(command, force=True, is_command=True) == shown
 
 
 @pytest.mark.parametrize("command", [
@@ -244,9 +244,9 @@ def test_plain_spans_are_masked_once(command, shown):
     'DB_PASSWORD = "mysecret1234"', 'DB_PASSWORD = "hunter 2 horse"', 'api_key="s3cr3t"',
 ])
 def test_a_quoted_value_the_command_assigns_is_hidden(command):
-    assert "mysecret1234" not in redact_approval_display(command, force=True, is_command=True)
-    assert "hunter 2 horse" not in redact_approval_display(command, force=True, is_command=True)
-    assert "s3cr3t" not in redact_approval_display(command, force=True, is_command=True)
+    assert "mysecret1234" not in mask_approval_copy(command, force=True, is_command=True)
+    assert "hunter 2 horse" not in mask_approval_copy(command, force=True, is_command=True)
+    assert "s3cr3t" not in mask_approval_copy(command, force=True, is_command=True)
 
 
 @pytest.mark.parametrize("command", [
@@ -263,7 +263,7 @@ def test_a_quoted_value_the_command_assigns_is_hidden(command):
     f'API_KEY=\n"{V}"',
 ])
 def test_a_secret_in_a_quoted_argument_or_here_document_is_hidden(command):
-    shown = redact_approval_display(command, force=True, is_command=True)
+    shown = mask_approval_copy(command, force=True, is_command=True)
     assert S not in shown
     assert V not in shown
     assert "hunter2" not in shown
@@ -275,7 +275,7 @@ def test_a_secret_in_a_quoted_argument_or_here_document_is_hidden(command):
     'scp "backup.tar.gz" secret:backup.tar.gz',
 ])
 def test_a_substitution_or_remote_path_stays_visible(command):
-    assert redact_approval_display(command, force=True, is_command=True) == command
+    assert mask_approval_copy(command, force=True, is_command=True) == command
 
 
 @pytest.mark.parametrize("command, shown", [
@@ -299,7 +299,7 @@ def test_a_substitution_or_remote_path_stays_visible(command):
      "cat <<'EOF' > deploy.sh\nAPI_TOKEN=${API_TOKEN:-***}\nEOF"),
 ])
 def test_a_vetoed_assignment_does_not_hide_the_next_one(command, shown):
-    assert redact_approval_display(command, force=True, is_command=True) == shown
+    assert mask_approval_copy(command, force=True, is_command=True) == shown
 
 
 @pytest.mark.parametrize("command, shown", [
@@ -310,7 +310,7 @@ def test_a_vetoed_assignment_does_not_hide_the_next_one(command, shown):
      "spring.datasource.password='***'\nDB_PASSWORD=***"),
 ])
 def test_a_length_changing_pass_keeps_the_quote_mask_aligned(command, shown):
-    assert redact_approval_display(command, force=True, is_command=True) == shown
+    assert mask_approval_copy(command, force=True, is_command=True) == shown
 
 
 @pytest.mark.parametrize("command", [
@@ -321,7 +321,7 @@ def test_a_length_changing_pass_keeps_the_quote_mask_aligned(command, shown):
     'printf "%s\\n" "API_KEY= AbCd1234EfGh56\\"xyz" "db_password= hunter2"',
 ])
 def test_an_escaped_character_does_not_close_the_string(command):
-    shown = redact_approval_display(command, force=True, is_command=True)
+    shown = mask_approval_copy(command, force=True, is_command=True)
     assert "AbCd1234EfGh5678Zz" not in shown
     assert "hunter2" not in shown
     for quote in "'\"":
@@ -333,7 +333,7 @@ def test_a_mask_that_keeps_a_quote_masks_the_value_whole():
     # at the quote it leaves: the value is masked whole instead, so both strings stay closed and both
     # values hidden (the second one needs a balanced first string to be read as an assignment at all).
     command = 'printf "%s\\n" "API_KEY= AbCd1234EfGh56\\"xyz trailing" "db_password= hunter2"'
-    shown = redact_approval_display(command, force=True, is_command=True)
+    shown = mask_approval_copy(command, force=True, is_command=True)
     assert shown == 'printf "%s\\n" "API_KEY=*** trailing" "db_password=***"'
 
 
@@ -341,7 +341,7 @@ def test_masking_a_quoted_assignment_keeps_the_string_balanced():
     # The match swallows the string's closing quote: putting it back keeps the next pass's quote mask right,
     # so the second quoted assignment is masked too.
     command = "printf '%s\\n' 'API_KEY= AbCd1234EfGh5678Zz' 'db_password= hunter2'"
-    shown = redact_approval_display(command, force=True, is_command=True)
+    shown = mask_approval_copy(command, force=True, is_command=True)
     assert "AbCd1234EfGh5678Zz" not in shown
     assert "hunter2" not in shown
     assert shown.count("'") == command.count("'")
@@ -353,7 +353,7 @@ def test_an_over_budget_command_still_masks_its_here_document(monkeypatch):
     monkeypatch.setattr(card, "_WORK_PER_CHAR", 0)
     monkeypatch.setattr(card, "_WORK_FLOOR", 1)
     command = "echo " + "$(echo a) " * 2000 + "; cat <<'EOF'\npassword= \"hunter 2 horse\"\nEOF"
-    shown = redact_approval_display(command, force=True, is_command=True)
+    shown = mask_approval_copy(command, force=True, is_command=True)
     assert "hunter 2 horse" not in shown
 
 
@@ -365,7 +365,7 @@ def test_an_over_budget_command_still_masks_its_here_document(monkeypatch):
     ("echo $(printf '%s\\n' 'auth.token= AbCd1234EfGh5678Zz')", "AbCd1234EfGh5678Zz"),
 ])
 def test_an_echoed_config_assignment_is_masked_as_data(command, secret):
-    shown = redact_approval_display(command, force=True, is_command=True)
+    shown = mask_approval_copy(command, force=True, is_command=True)
     assert secret not in shown
 
 
@@ -374,14 +374,14 @@ def test_an_echoed_config_assignment_is_masked_as_data(command, secret):
 def test_an_echoed_word_that_names_no_credential_is_kept(command):
     # A key naming a credential is not enough: the value has to look like one (`token=local` is config data
     # the text reading keeps), so the operands of a `printf` stay visible rather than masked wholesale.
-    assert redact_approval_display(command, force=True, is_command=True) == command
+    assert mask_approval_copy(command, force=True, is_command=True) == command
 
 
 def test_spaced_value_keeps_the_next_quoted_argument_in_context():
     # The spaced value stops inside its quotes, consuming only the opener: keeping it leaves the following
     # quoted argument a string, so its own assignment masks too.
     command = "DB_PASSWORD='sample phrase' printf '%s' 'db_password= AbCd1234EfGh5678Zz'"
-    shown = redact_approval_display(command, force=True, is_command=True)
+    shown = mask_approval_copy(command, force=True, is_command=True)
     assert "AbCd1234EfGh5678Zz" not in shown
     assert "sample phrase" not in shown
     assert shown.count("'") == command.count("'")
@@ -411,7 +411,7 @@ def test_spaced_value_keeps_the_next_quoted_argument_in_context():
     f"sudo env -Secho API_KEY= {V} >> sample.env",
 ])
 def test_assignment_argument_keeps_the_plain_text_mask(command):
-    assert V not in redact_approval_display(command, force=True, is_command=True)
+    assert V not in mask_approval_copy(command, force=True, is_command=True)
 
 
 # A quoted word is one word: the ``;`` and spaces inside it neither end it nor start a command, so the
@@ -423,7 +423,7 @@ def test_assignment_argument_keeps_the_plain_text_mask(command):
 ])
 def test_wrapper_or_separator_keeps_the_program_visible(prefix):
     command = f"{prefix}API_KEY= rm -rf build"
-    assert redact_approval_display(command, force=True, is_command=True) == command
+    assert mask_approval_copy(command, force=True, is_command=True) == command
 
 
 @pytest.mark.parametrize("command", [
@@ -442,4 +442,4 @@ def test_wrapper_or_separator_keeps_the_program_visible(prefix):
     "env --split-string=sudo --user root DB_PASSWORD= rm -rf build",
 ])
 def test_an_env_split_string_is_read_as_env_options(command):
-    assert redact_approval_display(command, force=True, is_command=True) == command
+    assert mask_approval_copy(command, force=True, is_command=True) == command

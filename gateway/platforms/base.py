@@ -2544,6 +2544,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, GroupAccessGrants, ABC):
     _EA_CODE_CLOSE: str = "\n```\n"
     _EA_DEADLINE_PREFIX: str = "\n\n"  # separates the deadline line from the reason line
     _EA_CMD_BUDGET: int = 3000
+    _EA_MAX_MESSAGES: int = 8  # that a command may take before its card, without a MAX_SPLIT_MESSAGES
+    _EA_HOLDS_LONG_FENCES: bool = False  # whether ```` keeps a ``` inside it as text, as in CommonMark
     _EA_CARD_CAP: int = 0  # >0: the whole card must fit this cap, so the preview gets what the rest leaves
     _EA_REASON_BUDGET: int = 0  # 0 = the reason is never truncated
 

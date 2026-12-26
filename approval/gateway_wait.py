@@ -217,7 +217,7 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
     if surface == "gateway":
         surface = _ctx.gateway_approval_surface()
     payload = {
-        "command": approval_data.get("command", ""),
+        "command": approval_data.get("masked_command") or approval_data.get("command", ""),
         "description": approval_data.get("description", ""),
         "pattern_key": primary_key,
         "pattern_keys": list(approval_data.get("pattern_keys", [primary_key])),

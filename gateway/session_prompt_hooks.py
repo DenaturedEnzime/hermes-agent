@@ -82,7 +82,7 @@ class PromptTable(dict):
         return deepcopy(dict(self), memo)
 
 
-def control_opened(authority, session_id, controls, prompt_id) -> None:
+def control_opened(authority, session_id, controls, prompt_id, masked_command=None) -> None:
     """The authority published *prompt_id*'s ``approval.request`` / ``clarify.request`` (it is in
     ``controls.pending``, where ``respond`` finds it)."""
     table = controls.pending
@@ -92,7 +92,9 @@ def control_opened(authority, session_id, controls, prompt_id) -> None:
     prompt = held[1]
     opened = _Opened(authority, session_id, prompt["kind"], prompt_id, prompt.get("execution_generation"))
     table.observed[prompt_id] = opened
-    _enqueue(OPENED, authority, {**opened.payload(), "params": deepcopy(prompt)})
+    params = deepcopy({**prompt, "command": masked_command or prompt["command"]} if prompt["kind"] == "approval" else prompt)
+    params.pop("file_diff", None)  # the same change as in the command, but not masked
+    _enqueue(OPENED, authority, {**opened.payload(), "params": params})
 
 
 def request_opened(events, session_id, request_id, method, params, replay) -> _Opened | None:
@@ -163,8 +165,8 @@ def _dispatch(hook_name, authority, payload) -> None:
 def _redacted(value):
     if isinstance(value, str):
         try:
-            from agent.redact import redact_approval_display
-            return redact_approval_display(value, force=True)
+            from agent.redact import mask_approval_copy
+            return mask_approval_copy(value, force=True)
         except Exception:  # health: allow BLE001 -- never fall back to the raw text
             logger.debug("session prompt hook redaction failed", exc_info=True)
             return ""

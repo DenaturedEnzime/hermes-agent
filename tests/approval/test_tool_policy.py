@@ -276,14 +276,16 @@ def test_prompt_redacts_arguments_before_truncating():
     assert "NbY3" not in shown and secret not in shown
 
 
-def test_prompt_masks_a_credential_field_by_its_name(probe, monkeypatch):
+def test_prompt_is_whole_and_other_copies_mask_a_credential_field_by_its_name(probe, monkeypatch):
     _write_policy(f"    {_TOOL}: ask\n")
     prompts: list[str] = []
     _human(monkeypatch, prompts)
     args = {"to": "alice", "headers": {"Authorization": "Basic cGxhaW4tMQ==", "Accept": "text/plain"}}
     assert json.loads(calls.handle_function_call(_TOOL, args)) == {"ok": True}
     assert probe == [args]
-    assert prompts == [f'{_TOOL} {{"headers": {{"Accept": "text/plain", "Authorization": "***"}}, "to": "alice"}}']
+    assert prompts == [f"{_TOOL} {json.dumps(args, sort_keys=True)}"]
+    assert tool_policy._display_invocation(_TOOL, args) == (
+        f'{_TOOL} {{"headers": {{"Accept": "text/plain", "Authorization": "***"}}, "to": "alice"}}')
 
 
 @pytest.mark.parametrize(("args", "shown"), [
@@ -318,15 +320,17 @@ def test_prompt_masks_a_credential_field_by_its_name(probe, monkeypatch):
     ({"max_tokens": "4096", "input_tokens": [1, 2], "stop_tokens": ["</s>"], "tokens": 500}, None),
     ({"headers": [{"name": "Content-Type", "value": "a/b"}], "steps": ["Rotate the token", "Deploy"]}, None),
 ], ids=lambda case: json.dumps(case)[:60])
-def test_prompt_masks_credentials_and_keeps_where_the_call_goes(probe, monkeypatch, args, shown):
-    """``shown`` None: the prompt shows the arguments as they are."""
+def test_copies_mask_credentials_and_keep_where_the_call_goes(probe, monkeypatch, args, shown):
+    """``shown`` None: they have the arguments as they are, as the prompt always does."""
     _write_policy(f"    {_TOOL}: ask\n")
     prompts: list[str] = []
     _human(monkeypatch, prompts)
     before = json.dumps(args)
     assert json.loads(calls.handle_function_call(_TOOL, args)) == {"ok": True}
     assert [json.dumps(ran) for ran in probe] == [before]
-    assert prompts == [f"{_TOOL} {json.dumps(args if shown is None else shown, sort_keys=True)}"]
+    assert prompts == [f"{_TOOL} {json.dumps(args, sort_keys=True)}"]
+    assert tool_policy._invocation(_TOOL, tool_policy._mask_secret_fields(args)) == (
+        f"{_TOOL} {json.dumps(args if shown is None else shown, sort_keys=True)}")
 
 
 def test_prompt_is_still_shown_for_deeply_nested_arguments(probe, monkeypatch):
@@ -337,7 +341,7 @@ def test_prompt_is_still_shown_for_deeply_nested_arguments(probe, monkeypatch):
     for _ in range(400):  # handle_function_call's own copy of the arguments fails somewhat deeper
         nested = [nested]
     assert json.loads(calls.handle_function_call(_TOOL, {"to": "alice", "nested": nested})) == {"ok": True}
-    assert len(prompts) == 1 and "[redacted: nesting limit]" in prompts[0]
+    assert len(prompts) == 1 and json.dumps(nested) in prompts[0]
 
 
 _BLOCKED = f"    \"{_TOOL}(to=*@blocked.example)\": deny\n"
