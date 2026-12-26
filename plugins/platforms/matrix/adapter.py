@@ -82,9 +82,11 @@ from gateway.platforms.base import (
 )
 from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
 from gateway.platforms.helpers import ThreadParticipationTracker, hash_for_log
+from persistence_assembly import profile_scope
 from plugins.platforms.matrix.media_download import MatrixMediaTooLarge, download_mxc_capped, read_body_capped
 from plugins.platforms.matrix.adapter_html import (
     CODE_RE, _latex_to_tokens, _pre_sanitize_matrix_markdown, _sanitize_matrix_html, outside_code)
+from plugins.platforms.matrix.session_links import link_sessions
 from plugins.platforms.matrix.session_proxy import matrix_redaction_proxy
 from plugins.platforms.matrix.adapter_catch_up import CatchUpRateLimited, MatrixCatchUp, resolve_catch_up_window
 from plugins.platforms.matrix.adapter_sync import _is_permanent_matrix_auth_error
@@ -328,7 +330,7 @@ from hermes_constants import get_hermes_dir as _get_hermes_dir, mkdir_under_herm
 
 _STARTUP_GRACE_SECONDS = 5  # ignore messages older than this many seconds before startup
 
-_OUTBOUND_MENTION_RE = re.compile(r"(?<![\w/])(@[0-9A-Za-z._=/-]+:[0-9A-Za-z.-]+(?::\d+)?)")
+_OUTBOUND_MENTION_RE = re.compile(r"(?<![\w/])(?!@session:)(@[0-9A-Za-z._=/-]+:[0-9A-Za-z.-]+(?::\d+)?)")
 
 _E2EE_INSTALL_HINT = ("Install with: hermes pm install --extra matrix-e2ee (python-olm builds libolm: needs cmake + a C++ "
                       "compiler; a venv Hermes does not manage: pip install 'mautrix[encryption]' asyncpg aiosqlite)")
@@ -675,6 +677,7 @@ class MatrixAdapter(BasePlatformAdapter):
         self._client: Any = None  # mautrix.client.Client
         self._crypto_db: Any = None  # mautrix.util.async_db.Database
         self._store_dir: Optional[Path] = None  # pinned per profile in connect()
+        self._profile_scope = profile_scope()
         self._sync_task: Optional[asyncio.Task] = None
         self._invite_join_tasks: dict[str, asyncio.Task] = {}
         self._closing = False
@@ -1299,8 +1302,8 @@ class MatrixAdapter(BasePlatformAdapter):
         if not content:
             return SendResult(success=True)
         last_event_id = None
-        for chunk in self.truncate_message(
-                self.format_message(content), self.max_message_length, len_fn=self.message_len_fn):
+        formatted = await link_sessions(self, chat_id, self.format_message(content))
+        for chunk in self.truncate_message(formatted, self.max_message_length, len_fn=self.message_len_fn):
             msg_content = self._build_text_message_content(chunk)
             self._apply_relation_metadata(msg_content, reply_to=reply_to, metadata=metadata)
             try:
@@ -1384,7 +1387,7 @@ class MatrixAdapter(BasePlatformAdapter):
         await self._set_typing(chat_id, 0)
 
     async def edit_message(self, chat_id: str, message_id: str, content: str, *, finalize: bool = False) -> SendResult:
-        formatted = self.format_message(content)
+        formatted = await link_sessions(self, chat_id, self.format_message(content))
         new_content = self._build_text_message_content(formatted)
         msg_content: dict[str, Any] = {"msgtype": "m.text", "body": f"* {formatted}", "m.new_content": new_content}
         if "m.mentions" in new_content:
@@ -2867,7 +2870,7 @@ class MatrixAdapter(BasePlatformAdapter):
         return linked
 
     def _protect_outbound_mention_regions(self, text: str) -> tuple[str, list[str]]:
-        """Protect markdown regions where outbound mentions should stay literal."""
+        """Protect markdown regions where outbound mentions and session references should stay literal."""
         placeholders: list[str] = []
 
         def _protect(fragment: str) -> str:
@@ -2875,7 +2878,11 @@ class MatrixAdapter(BasePlatformAdapter):
             placeholders.append(fragment)
             return f"\x00MENTION_PROTECTED{idx}\x00"
         protected = text or ""
-        for pattern in (CODE_RE, r"\[[^\]]+\]\([^)]+\)"):
+        for pattern in (
+                CODE_RE,
+                # Blocks it doesn't see: indented, after other text, or still being written
+                r"(?m)^[ \t>]*(`{3,8}|~{3,8})[\s\S]*?(?:\1|\Z)|(`{3,8})[\s\S]*?\2",
+                r"\[[^\]]{1,2000}\]\([^)]{1,2000}\)"):  # bounded, as "[a](" repeated took seconds
             protected = re.sub(pattern, lambda match: _protect(match.group(0)), protected)
         return protected, placeholders
 
