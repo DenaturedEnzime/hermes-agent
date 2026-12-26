@@ -14,6 +14,7 @@ call time; sibling-defined names are imported from their defining module.
 from dataclasses import dataclass
 import hashlib
 import importlib
+import json
 import logging
 import os
 import threading
@@ -935,8 +936,8 @@ class _GateSpec:
     transport: bool           # offer the selected plugin transport first
     user_approved: bool       # human approval resets the denial tally
     redact_cli: bool          # CLI prompt + hooks see the redacted copy
-    pending_keys: bool        # pending fallback: redacted ``pending_approval`` shape (True)
-                              # vs raw ``approval_required`` (False)
+    pending_keys: bool        # pending fallback: ``pending_approval`` shape (True)
+                              # vs ``approval_required`` (False)
     # Message templates. ``{breaker}`` = the denial circuit-breaker addendum,
     # read only where a template shows it (reading it logs when tripped).
     notify_failed: str
@@ -1110,7 +1111,7 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
     work) skips the guardian: its APPROVE is not the consent of the person who owns that work
     (#141346). The human answer then covers this one command; session/always are not offered.
     """
-    from agent.redact import redact_approval_display
+    from agent.redact import mask_approval_copy, redact_approval_display
 
     smart_denied = False
     manual_only = not SMART_MANUAL_ONLY_DESCRIPTIONS.isdisjoint(pattern_keys)
@@ -1173,8 +1174,7 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
     # Gateway/async approval: block the agent thread until /approve or /deny, mirroring the CLI's synchronous input()
     # flow. The agent never sees "approval_required" here — it gets output or a definitive BLOCKED.
     if is_gateway or is_ask:
-        # Redacted copies for user-visible rendering only (the gateway paints them into Discord/Slack); the raw
-        # command still executes after approval and persistence keys off pattern_key.
+        # Only for showing them; the raw command executes after approval and persistence keys off pattern_key.
         display_command = redact_approval_display(command)
         display_description = redact_approval_display(description)
         notify_cb = _gateway_notify_cb(session_key)
@@ -1219,10 +1219,9 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
         if not _should_fall_through_to_cli_approval(
             is_cli=is_cli, approval_callback=approval_callback, notify_cb=notify_cb,
         ):
-            if not spec.pending_keys:
-                display_command, display_description = command, description
+            # Nobody can approve from this result, and the model gets it
             return _pending_result(
-                spec, session_key, command=display_command, description=display_description, pattern_key=pattern_key,
+                spec, session_key, command=mask_approval_copy(command), description=mask_approval_copy(description), pattern_key=pattern_key,
                 pattern_keys=pattern_keys, body=pending_body, smart_denied=smart_denied, gateway=is_gateway,
                 one_shot=one_shot,
             )
@@ -1433,7 +1432,8 @@ def check_dangerous_command(command: str, env_type: str,
     return _command_guards(command, env_type, approval_callback, has_host_access, use_prepared=False)
 
 
-def request_tool_approval(tool_name: str, reason: str, *, rule_key: str = "", approval_callback=None) -> dict:
+def request_tool_approval(tool_name: str, reason: str, *, rule_key: str = "", approval_callback=None,
+                          args: dict | None = None) -> dict:
     """Escalate an arbitrary tool call to the human-approval gate.
 
     Entry point for a plugin ``pre_tool_call`` hook returning ``{"action": "approve", ...}``:
@@ -1442,12 +1442,16 @@ def request_tool_approval(tool_name: str, reason: str, *, rule_key: str = "", ap
     the LLM cannot skip it. Cron honors ``approvals.cron_mode``; any OTHER non-interactive
     context without an approval bridge fails CLOSED. ``rule_key`` controls the ``[a]lways``
     allowlist grain; when empty it is ``tool_name`` + a hash of ``reason`` so DISTINCT reasons
-    on the same tool persist independently. Returns the ``check_dangerous_command`` result shape.
+    on the same tool persist independently. ``args`` are the call's arguments, shown in the prompt.
+    Returns the ``check_dangerous_command`` result shape.
     """
     description = reason or f"Plugin requires approval for {tool_name}"
     if not rule_key:
         rule_key = f"{tool_name}:{hashlib.sha256(description.encode('utf-8')).hexdigest()[:12]}"
     subject = f"Tool '{tool_name}' requires approval ({description})"
+    target = f"<{tool_name}> (plugin approval rule)"
+    if args:
+        target += "\n" + json.dumps(args, ensure_ascii=False, indent=2, default=str)
     # A plugin escalates when a person has to decide, so the unattended block offers neither another
     # route nor the approvals.<ctx>_mode: approve switch the agent could flip itself; it points at the
     # user (#132507). ``rule_key`` is read after the derivation above: the identity ``pattern_key`` carries.
@@ -1460,7 +1464,7 @@ def request_tool_approval(tool_name: str, reason: str, *, rule_key: str = "", ap
         # Namespaced so plugin-rule approvals share the allowlist machinery without ever colliding with a real
         # command pattern key; the display target is a synthetic label for the display/allowlist layer.
         pattern_key=f"plugin_rule:{rule_key}", description=description,
-        display_target=f"<{tool_name}> (plugin approval rule)", approval_callback=approval_callback,
+        display_target=target, approval_callback=approval_callback,
         subject=subject,
         single_query_deny_message=plugin_deny(_SINGLE_QUERY_CTX.clause),
         cron_deny_message=plugin_deny(_CRON_CTX.clause),
@@ -1641,15 +1645,15 @@ def check_execute_code_guard(code: str, env_type: str, has_host_access: bool = F
         return _approved()
 
     # Smart mode: an APPROVE only suppresses the redundant whole-script prompt; the per-call terminal() guards still
-    # run independently. The gateway renders the pending payload to Discord/Slack, so the script body is redacted for
-    # display; the raw code is what gets assessed and run.
-    from agent.redact import redact_approval_display
+    # run independently. The model gets the pending payload, so secrets are masked in it; the raw code is what gets
+    # assessed and run.
+    from agent.redact import mask_approval_copy
     return _human_decision(
         _EXECUTE_CODE_GATE, command=command, description=description, pattern_key=pattern_key,
         pattern_keys=[pattern_key], session_key=session_key,
         approval_callback=approval_callback, is_cli=is_cli, is_gateway=is_gateway, is_ask=is_ask,
         smart=approval_mode == "smart",
-        pending_body=lambda: f"**Code:**\n```python\n{redact_approval_display(code)}\n```",
+        pending_body=lambda: f"**Code:**\n```python\n{mask_approval_copy(code)}\n```",
     )
 
 

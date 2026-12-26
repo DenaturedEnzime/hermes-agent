@@ -1474,6 +1474,7 @@ class MatrixAdapter(BasePlatformAdapter):
     # Template attrs for the shared _format_exec_approval core (header + fence + reason only;
     # the smart-deny/scope wording lives in the reaction legend below).
     _EA_CMD_BUDGET = 2000
+    _EA_HOLDS_LONG_FENCES = True
 
     @property
     def _EA_HEADER(self) -> str:
@@ -2024,6 +2025,7 @@ class MatrixAdapter(BasePlatformAdapter):
             text=body, source=source, raw_message=source_content, message_id=event_id,
             reply_to_message_id=reply_to, reply_to_text=reply_to_text, reply_to_author_id=reply_to_author_id,
             reply_to_author_name=reply_to_author_name,
+            reply_to_is_own_message=bool(reply_to_author_id) and reply_to_author_id == self._user_id,
             # Top-level sender fields mirror source.* — downstream prompt code reads them.
             user_id=sender, user_name=display_name, **extra)
 

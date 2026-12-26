@@ -152,6 +152,12 @@ describe('approval request routing', () => {
     )
   })
 
+  it('offers no Approve in a notification that may cut the command off', () => {
+    deliver('approval', { command: `echo ${'x '.repeat(60)}; rm -rf ~`, description: 'd', request_id: 'long-1', session_id: 'session-l' }, 'session-b')
+
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ actions: [{ id: 'reject:long-1', text: 'Reject' }] }))
+  })
+
   it('says in the folder notification that the request is to read and write the folder', () => {
     // The notification's Allow button answers the card, so it says what the card says.
     deliver(

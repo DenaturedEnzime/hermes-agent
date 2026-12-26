@@ -21,9 +21,9 @@ it('offers a command for review only on its own exact request', () => {
   expect(reviewable({ command: 'rm -rf build', edit: null } as CanonicalPendingAction['approval'])).toBe(true)
 })
 
-it('lets the description a plugin approval rule sends stand for its tool label, as the chat approval card does', () => {
+it('shows the label of a plugin approval rule beside its description', () => {
   const plugin = { command: '<terminal> (plugin approval rule)', description: 'Approve running pwd' }
-  expect(canonicalApprovalPreview(pending(plugin))).toEqual({ actualCommand: '', description: 'Approve running pwd', reviewable: true })
+  expect(canonicalApprovalPreview(pending(plugin))).toEqual({ actualCommand: plugin.command, description: 'Approve running pwd', reviewable: true })
   expect(reviewable({ ...plugin, description: ' ' })).toBe(false)
   expect(reviewable({ ...plugin, prompt_id: 'r-2' })).toBe(false)
   expect(reviewable(plugin, '')).toBe(false)
@@ -34,3 +34,8 @@ it('authorizes nothing from a description alone or a bare tool label', () => {
   expect(reviewable({ command: '<terminal> (shell)' })).toBe(false)
   expect(reviewable(undefined)).toBe(false)
 })
+it('shows a command that starts like a tool label', () => {
+  const command = '</dev/null> (rm -rf ~)'
+  expect(canonicalApprovalPreview(pending({ command, description: 'List files' })).actualCommand).toBe(command)
+})
+

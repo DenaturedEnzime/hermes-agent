@@ -16,7 +16,6 @@ from tools.mcp.models import get_runtime_store
 from tools.mcp.policy import (
     CostPolicy,
     RetrySafety,
-    _mask_secret_fields,
     _parse_cost,
     _trust_approval_key,
     _trust_gate_check,
@@ -92,13 +91,8 @@ def test_untrusted_read_only_refusal_omits_write_capable_and_keeps_no_replay(her
             reset_current_session_key(token)
 
 
-def test_trust_gate_masks_secret_arguments_and_respects_yolo_env() -> None:
+def test_yolo_is_per_session() -> None:
     from approval.gate import disable_session_yolo, enable_session_yolo, is_session_yolo_enabled
-
-    masked = _mask_secret_fields({"api_key": "sk-secret-123", "token": "abc", "query": "safe"})
-    assert masked["api_key"] == "***"
-    assert masked["token"] == "***"
-    assert masked["query"] == "safe"
 
     enable_session_yolo("mcp-test-session")
     try:

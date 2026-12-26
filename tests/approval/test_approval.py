@@ -1927,15 +1927,7 @@ class TestConcurrentApprovalCoalescing:
         assert all(r is not None and r["choice"] == "session" for r in results)
 
 class TestApprovalPromptRedaction:
-    """Secrets are masked in user-facing approval surfaces (#13139).
-
-    The flagged command/script is rendered so the user can decide whether to
-    approve. If it carries a credential (Bearer token, DB password, prefixed
-    key), that secret would land on stdout and -- via the gateway notify
-    payload -- in Discord/Slack messages, which are screenshottable. Redaction
-    is display-only: the raw command still executes after approval and the
-    allowlist keys off pattern_key, not the command text.
-    """
+    """The prompt shows what will run as it is, and results that nobody approves from have secrets masked (#13139)."""
 
     @pytest.fixture(autouse=True)
     def _redaction_on(self, monkeypatch):
@@ -1947,8 +1939,8 @@ class TestApprovalPromptRedaction:
         "https://api.openai.com/v1/models"
     )
 
-    def test_callback_receives_redacted_command(self):
-        """prompt_dangerous_approval hands the callback a masked command."""
+    def test_callback_receives_the_whole_command(self):
+        """prompt_dangerous_approval hands the callback the command as it is."""
         seen = {}
 
         def cb(command, description, *, allow_permanent=True):
@@ -1961,11 +1953,8 @@ class TestApprovalPromptRedaction:
             "pipe remote content; token sk-proj-abc123xyz4567890abcdef",
             approval_callback=cb,
         )
-        # Secret value gone, decision context (scheme, URL, flag) preserved.
-        assert "sk-proj-abc123xyz4567890abcdef" not in seen["command"]
-        assert "Authorization: Bearer ***" in seen["command"]
-        assert "https://api.openai.com/v1/models" in seen["command"]
-        assert "sk-proj-abc123xyz4567890abcdef" not in seen["description"]
+        assert seen["command"] == self.SECRET_CMD
+        assert seen["description"] == "pipe remote content; token sk-proj-abc123xyz4567890abcdef"
 
     def test_clean_command_passes_through_unredacted(self):
         """A command with no secret is shown verbatim -- no over-redaction."""

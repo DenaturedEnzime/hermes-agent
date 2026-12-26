@@ -109,8 +109,6 @@ def callback_accepts(callback, keyword: str) -> bool:
 
 def _ask_human(command: str, description: str, timeout_seconds: int, allow_permanent: bool,
                approval_callback, allow_session: bool, smart_denied: bool, title: str | None = None) -> str:
-    # Redact before any user-visible rendering; the original `command` still executes after approval. Same redactor as
-    # memory/log sanitization so tokens mask consistently across surfaces.
     from agent.redact import redact_approval_display
     display_command = redact_approval_display(command)
     display_description = redact_approval_display(description)
@@ -155,7 +153,7 @@ def _ask_human(command: str, description: str, timeout_seconds: int, allow_perma
         # (prompt key, menu key) by menu shape: once/deny, full, or no [a]lways.
         shape = "smart_deny" if once_only else "long" if allow_permanent else "short"
         prompt_key, menu_key = f"approval.prompt_{shape}", f"approval.choose_{shape}"
-        header = title or t('approval.dangerous_header', description=display_description)
+        header = f"{title}\n  {display_description}" if title else t('approval.dangerous_header', description=display_description)
         print(f"\n  {header}"
               f"\n      {display_command}\n\n{t(menu_key)}\n")
         sys.stdout.flush()

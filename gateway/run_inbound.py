@@ -1703,6 +1703,9 @@ class GatewayInboundMixin(
             # A preview here silently loses later list items and code; keep that context intact.
             reply_text = event.reply_to_text
             own = bool(getattr(event, "reply_to_is_own_message", False))
+            if own:  # it can be an approval prompt, which shows secrets
+                from agent.redact import mask_approval_copy
+                reply_text = mask_approval_copy(str(reply_text), force=True, prose=True)
             replied_to = (source.platform, source.chat_id, event.reply_to_message_id)
             message_text = f"{reply_pointer(str(reply_text), own_message=own, replied_to=replied_to)}\n\n{message_text}"
 

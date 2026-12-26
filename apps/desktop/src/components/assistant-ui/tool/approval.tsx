@@ -577,15 +577,14 @@ const CommandApprovalCard: FC<ApprovalCardProps> = ({ request, total, position, 
   const hasMoreOptions = allowSession || allowAlways
   const hasCommand = request.command.trim().length > 0
   // A plugin `approve` rule escalates through the same gate with a synthetic
-  // display target (`<tool> (plugin approval rule)`) while the real command /
-  // change lives in `description` — the user approves a label they cannot act
-  // on otherwise. Show the description whenever the command is missing or one
-  // of these synthetic labels; a real command keeps rendering as the command.
+  // display target (`<tool> (plugin approval rule)`), and its reason is in
+  // `description`. Show that too, but never instead of the command: a real
+  // command can start like such a label.
   const SYNTHETIC_COMMAND_RE = /^<[^>]+> \(/
 
   const showsDescription = !hasCommand || SYNTHETIC_COMMAND_RE.test(request.command.trim())
 
-  const details = showsDescription ? request.description.trim() : request.command.trim()
+  const details = [showsDescription && request.description.trim(), request.command.trim()].filter(Boolean).join('\n\n')
 
   return (
     <article
