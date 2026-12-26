@@ -30,6 +30,7 @@ add a third member so it has >2 joined members.
 from __future__ import annotations
 
 import asyncio
+import functools
 import array
 import inspect
 import json
@@ -82,7 +83,8 @@ from gateway.platforms.base import (
 from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
 from gateway.platforms.helpers import ThreadParticipationTracker, hash_for_log
 from plugins.platforms.matrix.media_download import MatrixMediaTooLarge, download_mxc_capped, read_body_capped
-from plugins.platforms.matrix.adapter_html import _latex_to_tokens, _pre_sanitize_matrix_markdown, _sanitize_matrix_html
+from plugins.platforms.matrix.adapter_html import (
+    CODE_RE, _latex_to_tokens, _pre_sanitize_matrix_markdown, _sanitize_matrix_html, outside_code)
 from plugins.platforms.matrix.session_proxy import matrix_redaction_proxy
 from plugins.platforms.matrix.adapter_catch_up import CatchUpRateLimited, MatrixCatchUp, resolve_catch_up_window
 from plugins.platforms.matrix.adapter_sync import _is_permanent_matrix_auth_error
@@ -1282,6 +1284,12 @@ class MatrixAdapter(BasePlatformAdapter):
             self._client = None
         logger.info("Matrix: disconnected")
 
+    @staticmethod
+    def truncate_message(content: str, max_length: int = 4096, len_fn: Optional[Callable[[str], int]] = None) -> list[str]:
+        # The "(1/2)" goes below a closing fence, as Matrix's Markdown ignores a fence with anything after it
+        return [re.sub(r"(?<=\n```) (?=\(\d+/\d+\)\Z)", "\n", chunk)
+                for chunk in BasePlatformAdapter.truncate_message(content, max_length, len_fn)]
+
     async def send(
         self, chat_id: str, content: str, reply_to: Optional[str] = None,
         metadata: Optional[dict[str, Any]] = None) -> SendResult:
@@ -1664,7 +1672,7 @@ class MatrixAdapter(BasePlatformAdapter):
 
     def format_message(self, content: str) -> str:
         """Markdown passes through; strip image markdown (media is uploaded separately)."""
-        return re.sub(r"!\[([^\]]*)\]\(([^)]+)\)", r"\2", content)
+        return outside_code(functools.partial(re.sub, r"!\[([^\]]*)\]\(([^)]+)\)", r"\2"), content)
 
     async def _upload_and_send(
         self, room_id: str, data: bytes, filename: str, content_type: str, msgtype: str,
@@ -2851,7 +2859,7 @@ class MatrixAdapter(BasePlatformAdapter):
             return text
         protected, placeholders = self._protect_outbound_mention_regions(text)
         linked = _OUTBOUND_MENTION_RE.sub(lambda m: f"[{m.group(1)}](https://matrix.to/#/{m.group(1)})", protected)
-        for idx, original in enumerate(placeholders):
+        for idx, original in reversed(list(enumerate(placeholders))):  # a link can hold code
             linked = linked.replace(f"\x00MENTION_PROTECTED{idx}\x00", original)
         return linked
 
@@ -2864,7 +2872,7 @@ class MatrixAdapter(BasePlatformAdapter):
             placeholders.append(fragment)
             return f"\x00MENTION_PROTECTED{idx}\x00"
         protected = text or ""
-        for pattern in (r"```[\s\S]*?```", r"`[^`\n]+`", r"\[[^\]]+\]\([^)]+\)"):
+        for pattern in (CODE_RE, r"\[[^\]]+\]\([^)]+\)"):
             protected = re.sub(pattern, lambda match: _protect(match.group(0)), protected)
         return protected, placeholders
 

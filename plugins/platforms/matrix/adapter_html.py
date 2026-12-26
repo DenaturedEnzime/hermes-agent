@@ -5,9 +5,11 @@ Shared by the live adapter and the standalone sender so both emit the same ``for
 
 from __future__ import annotations
 
+import functools
 import re
 from html import escape as _html_escape
 from html.parser import HTMLParser
+from typing import Callable
 
 
 # --- LaTeX math ($$...$$) -> Element data-mx-maths markup ---
@@ -37,7 +39,7 @@ def _latex_to_tokens(text: str) -> tuple[str, list[str]]:
         store.append(match.group(1))
         return _TEX_TOKEN % (len(store) - 1)
 
-    return re.sub(r"\$\$([^\n$`]+?)\$\$", _sub, text), store
+    return outside_code(functools.partial(re.sub, r"\$\$([^\n$`]+?)\$\$", _sub), text), store
 
 
 def _tokens_to_mx_maths(html: str, store: list[str]) -> str:
@@ -154,10 +156,34 @@ class _MatrixHtmlSanitizer(HTMLParser):
         return "".join(self._parts)
 
 
+# A block or a piece of code, or an escaped backtick, as the ``markdown`` package reads them: only the same fence on
+# its own line ends a block
+CODE_RE = re.compile(
+    r"^(?P<fence>`{3,}|~{3,})[^`\n]*\n(?:.*?\n)??(?P=fence) *$|\\[\\`]"
+    r"|(?:(?<!`)|(?<=\\`))(?P<ticks>`++)[^\n]+?(?<!`)(?P=ticks)(?!`)", re.MULTILINE | re.DOTALL)
+
+
+def outside_code(change: Callable[[str], str], text: str) -> str:
+    """``change`` applied to everything but code, which has to show exactly what was written."""
+    parts, end = [], 0
+    for code in CODE_RE.finditer(text):
+        parts += change(text[end:code.start()]), code.group()
+        end = code.end()
+    return "".join([*parts, change(text[end:])])
+
+
 def _pre_sanitize_matrix_markdown(text: str) -> str:
-    """Remove unsafe raw HTML before Markdown conversion can escape it."""
-    result = re.sub(r"(?is)<\s*(script|style)\b[^>]*>.*?<\s*/\s*\1\s*>", "", text or "")
-    result = re.sub(r"""(?is)\s+on[a-z0-9_-]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)""", "", result)
+    """Remove unsafe raw HTML outside code before Markdown conversion can escape it."""
+    return outside_code(_remove_unsafe_html, text or "")
+
+
+def _remove_unsafe_html(text: str) -> str:
+    text = re.sub(r"(?is)<\s*(script|style)\b[^>]*>.*?<\s*/\s*\1\s*>", "", text)
+    return re.sub(r"<[a-zA-Z][^>]*>", _remove_unsafe_attributes, text)
+
+
+def _remove_unsafe_attributes(tag: re.Match[str]) -> str:
+    result = re.sub(r"""(?is)\s+on[a-z0-9_-]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)""", "", tag.group())
     return re.sub(
         r"""(?is)\s+(href|src)\s*=\s*("[^"]*(?:javascript|data|vbscript):[^"]*"|'[^']*(?:javascript|data|vbscript):[^']*'|[^\s>]*(?:javascript|data|vbscript):[^\s>]*)""",
         "", result)
