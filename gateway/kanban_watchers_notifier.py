@@ -10,12 +10,14 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import re
+import sqlite3
 import time
 from functools import partial
 from pathlib import Path
 import weakref
 from typing import Any, Callable, Optional
 
+from agent.context_references import inert_references
 from agent.i18n import t
 
 from gateway.kanban_watchers_common import _list_boards, _to_thread_process_service, logger
@@ -47,8 +49,11 @@ def _pin_first():
 # the task is not archived so later review cycles keep notifying.
 TERMINAL_KINDS = ("completed", "blocked", "gave_up", "crashed", "timed_out", "status", "archived", "unblocked", "block_loop_detected", "review_requested", "changes_requested")
 # Kinds that hand a decision back to the origin, which must take a turn.
-# status/archived/unblocked are bookkeeping.
-_WAKE_KINDS = ("completed", "gave_up", "crashed", "timed_out", "blocked", "review_requested", "changes_requested", "block_loop_detected")
+# status/archived/unblocked are bookkeeping. ``commented`` is claimed only for a subscription that asked for it.
+_WAKE_KINDS = ("completed", "gave_up", "crashed", "timed_out", "blocked", "review_requested", "changes_requested", "block_loop_detected", "commented")
+# A wake quotes this many of the newest comments, each cut to a preview; the board has the rest.
+_COMMENTS_QUOTED = 5
+_COMMENT_PREVIEW_CHARS = 500
 
 
 def diagnostic_event(ev) -> bool:
@@ -87,6 +92,21 @@ def _safe_review_reason(value: Any, limit: int = 160) -> str:
     if len(reason) > limit:
         reason = reason[: limit - 1].rstrip() + "…"
     return reason
+
+
+def _comment_previews(conn: Any, events: list) -> dict[int, tuple[str, str]]:
+    """``{event id: (author, text)}`` of the ``commented`` events, each on one printable line, so no
+    comment can end its quote and pass for the notice around it."""
+    previews = {}
+    for ev in events:
+        if ev.kind != "commented":
+            continue
+        row = conn.execute("SELECT body FROM task_comments WHERE id = ?", (_payload(ev, "comment_id"),)).fetchone()
+        author, text = (
+            "".join(ch for ch in _safe_review_reason(str(raw)[:16384], limit) if ch.isprintable())
+            for raw, limit in ((_payload(ev, "author") or "", 48), (row["body"] if row else "", _COMMENT_PREVIEW_CHARS)))
+        previews[ev.id] = (author, text)
+    return previews
 
 
 def _wake_scope_id(adapter: Any, sub: dict) -> Optional[str]:
@@ -302,6 +322,7 @@ class _Collector:
         self.gc_due = gc_due
         self.gc_retention_days = gc_retention_days
         self.deliveries: list[dict] = []
+        self.woken_by_comments: set[str] = set()
         self.include_unowned = runner._owns_kanban_dispatcher_lock()
         self.profile_adapters = getattr(runner, "_profile_adapters", {})
         self.notifier_profiles = {notifier_profile}
@@ -368,6 +389,25 @@ class _Collector:
         except Exception as _gc_exc:
             logger.debug("kanban notifier: stale-sub GC failed for board %s: %s", slug, _gc_exc)
 
+    def _comments_held(self, conn: Any, sub: dict, kinds: tuple) -> bool:
+        """True when comments are the only reason to wake and the chat has no comment wake left, or gave this
+        tick's to another card (a wake is counted once delivered, after every card was claimed). Nothing is
+        claimed meanwhile, so the comments wait and share a later wake."""
+        if (sub.get("delivery_mode") or "notify") == "notify":
+            return False
+        _cursor, events = _kbn().unseen_events_for_sub(
+            conn, task_id=sub["task_id"], platform=sub["platform"], chat_id=sub["chat_id"],
+            thread_id=sub.get("thread_id") or "", kinds=kinds)
+        waking = {ev.kind for ev in events if ev.kind in _WAKE_KINDS
+                  and (ev.kind != "commented" or _kbn().wanted_comment(sub, ev))}
+        if waking != {"commented"}:
+            return False
+        chat = _kbn().sub_chat(sub)
+        if chat in self.woken_by_comments or _kbn().comment_wake_wait(conn, sub):
+            return True
+        self.woken_by_comments.add(chat)
+        return False
+
     def _claim_for_sub(self, conn: Any, slug: str, sub: dict) -> Optional[dict]:
         """Claim one subscription's unseen events; None when skipped or nothing new."""
         owner_profile = sub.get("notifier_profile") or None
@@ -382,17 +422,23 @@ class _Collector:
             return None
         if _wake_backoff(self.runner).waiting(sub):
             return None  # unclaimed: its events keep for the next attempt
+        kinds = TERMINAL_KINDS
+        if sub.get("comments_after") is not None:
+            kinds += ("commented",)
+            if self._comments_held(conn, sub, kinds):
+                return None
         old_cursor, cursor, events = _kbn().claim_unseen_events_for_sub(
             conn, task_id=sub["task_id"], platform=sub["platform"], chat_id=sub["chat_id"],
-            thread_id=sub.get("thread_id") or "", kinds=TERMINAL_KINDS,
+            thread_id=sub.get("thread_id") or "", kinds=kinds,
         )
+        events = [ev for ev in events if ev.kind != "commented" or _kbn().wanted_comment(sub, ev)]
         if not events:
             return None
         task, result_files = _kbn().task_and_result_files(conn, sub["task_id"])
         logger.debug("kanban notifier: claimed %d event(s) for %s on board %s cursor %s→%s",
                      len(events), sub["task_id"], slug, old_cursor, cursor)
         return {"sub": sub, "old_cursor": old_cursor, "cursor": cursor, "events": events, "task": task,
-                "result_files": result_files, "board": slug}
+                "result_files": result_files, "board": slug, "comments": _comment_previews(conn, events)}
 
     def collect_board(self, slug: str) -> None:
         """Claim events on one board, appending delivery dicts to ``deliveries``."""
@@ -412,7 +458,8 @@ class _Collector:
             subs = _kbn().list_notify_subs(conn, notifier_profiles=self.notifier_profiles, include_unowned=self.include_unowned)
             if not subs:
                 logger.debug("kanban notifier: board %s has no subscriptions", slug)
-            for sub in subs:
+            # Longest unserved first, or one busy card could keep taking a chat's only comment wake.
+            for sub in sorted(subs, key=lambda sub: sub["last_event_id"]):
                 try:
                     claimed = self._claim_for_sub(conn, slug, sub)
                     if claimed is not None:
@@ -546,6 +593,11 @@ def _fmt_timed_out(ev, n) -> tuple:
     return t("gateway.kanban.ping.timed_out", head=n.head, span=span), None, None
 
 
+def _fmt_commented(ev, n) -> tuple:
+    author, text = n.d["comments"][ev.id]
+    return t("gateway.kanban.ping.commented", head=n.head, author=author, text=text), None, None
+
+
 # archived / unblocked are claimed (so the cursor advances past them) but
 # intentionally silent (no formatter), and excluded from _WAKE_KINDS so they
 # never wake the creator.
@@ -562,6 +614,7 @@ _EVENT_FORMATTERS: dict[str, Callable[[Any, _KanbanNotification], tuple]] = {
     "review_requested": _fmt_review_requested,
     "changes_requested": _fmt_changes_requested,
     "block_loop_detected": _fmt_block_loop_detected,
+    "commented": _fmt_commented,
 }
 
 
@@ -679,7 +732,13 @@ class _KanbanNotification:
             synth += "\n" + t("gateway.kanban.wake.handoff", summary=self.wake_handoff)
         if self.wake_review_detail:
             synth += "\n" + t("gateway.kanban.wake.review_detail", reason=self.wake_review_detail)
-        self.synth = synth + "\n\n" + t("gateway.kanban.wake.guidance")
+        if "commented" in self.wake_kinds:
+            comments = [self.d["comments"][ev.id] for ev in self.d["events"] if ev.kind == "commented"]
+            quoted = comments[-_COMMENTS_QUOTED:]
+            synth += "\n\n" + t("gateway.kanban.wake.comments", shown=len(quoted), total=len(comments),
+                                quotes="\n".join(f"> {author}: {text}" for author, text in quoted))
+        # Whoever wrote the card, handoff or comment is not this chat's user: no ``@file:`` or ``@url:`` expands.
+        self.synth = inert_references(synth + "\n\n" + t("gateway.kanban.wake.guidance"))
 
     def _log_woke(self) -> None:
         logger.info("kanban notifier: woke agent for %s on %s/%s profile=%s events=%s",
@@ -926,6 +985,14 @@ class _KanbanNotification:
                 )
                 return
 
+        if any(kinds == {"commented"} for _synth, _diagnostic, kinds in wake_payloads):
+            try:
+                await _to_thread_process_service(partial(
+                    self.runner._kanban_sub_op, self.board_slug, "record_comment_wake", self.sub,
+                    notifier_profile=self.sub.get("notifier_profile")))
+            except sqlite3.Error:
+                # The wake ran, so it must not be rewound; raising would drop the tick's other claimed deliveries.
+                logger.warning("kanban notifier: comment wake for %s not counted", self.task_id, exc_info=True)
         # Delivery complete: advance the cursor (the dedup mechanism).
         await self.advance()
         if not is_push:
