@@ -990,7 +990,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         approvals (``send_exec_approval``) when available, else plain text with ``/approve`` steps."""
         from gateway.run import _approval_send_outcome, _interim_metadata, _redact_approval_command
         from gateway.run_turn_runner_approval_settle import register_timeout_notice
-        from gateway.run_turn_runner_approval_text import approval_text_prompt, kind_and_body
+        from gateway.run_turn_runner_approval_text import approval_text_prompt, kind_and_body, send_text_prompt
         from gateway.approval_actor import request_audience_line
         ctx = self._ctx
         adapter = ctx._status_adapter
@@ -1085,18 +1085,24 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 logger.warning("Button-based approval failed, falling back to text: %s", e)
         # Plain-text prompt with the adapter's typed prefix (e.g. `!approve`): typed "/" is blocked
         # in Slack threads and reserved by Matrix clients.
-        with approval_kind_scope(kind):
-            msg = approval_text_prompt(adapter, ctx._status_chat_id, ctx.session_key or "", approval_data.get("request_id"),
-                                       cmd, desc, getattr(adapter, "typed_command_prefix", "/"), why,
-                                       audience=audience, **flags)
-        try:
+        def text_prompt(deny_only: bool = False) -> str:
             from approval.explanation import with_explanation
-            msg = with_explanation(adapter, ctx._status_chat_id, msg, approval_data.get("explanation"))
+            with approval_kind_scope(kind):
+                msg = approval_text_prompt(adapter, ctx._status_chat_id, ctx.session_key or "", approval_data.get("request_id"),
+                                           cmd, desc, getattr(adapter, "typed_command_prefix", "/"), why,
+                                           audience=audience, deny_only=deny_only, **flags)
+            text = with_explanation(adapter, ctx._status_chat_id, msg, explanation := approval_data.get("explanation"))
+            # Without room to even say that there's no explanation, someone could miss one that warns them
+            return text_prompt(deny_only=True) if explanation and text == msg and not deny_only else text
+
+        msg = text_prompt()
+        try:
             # Mark as approval prompt: WeCom routes it through the control lane and Telegram pushes it
             # in "important" mode (#132516). Never ``notify`` — A2A reads that as the turn-final reply.
             metadata = {**(ctx._status_thread_metadata or {}), "is_approval_prompt": True}
             fut = self._schedule(
-                adapter.send(ctx._status_chat_id, msg, metadata=_interim_metadata(metadata)), "Approval text-send scheduling error",
+                send_text_prompt(adapter, ctx._status_chat_id, msg, lambda: text_prompt(deny_only=True),
+                                 _interim_metadata(metadata)), "Approval text-send scheduling error",
             )
             # A receipt that times out (or a lost ack) is AMBIGUOUS, not a failure: the prompt may be
             # on screen, so it stays armed for a typed /approve, exactly like the card path above.

@@ -2595,6 +2595,10 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, GroupAccessGrants, ABC):
         return render_exec_approval(self, str(command or ""), ea_default_reason_text() if description is None
                                     else description, smart_denied, full_command_shown)[0]
 
+    def _ea_keeps_formatting(self, content: str, chunks: list[str]) -> bool:
+        """False when ``content`` sent as these messages would look different, as code could then look like the prompt."""
+        return True
+
     # ── Exec-approval prompt (template method). The choice set is one rule for every button
     # surface — three separate "same fix × N adapters" commits motivated lifting it here.
     _EA_ACTION_STYLES: dict[str, str] = {"once": "primary", "deny": "danger"}

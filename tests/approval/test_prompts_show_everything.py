@@ -283,7 +283,7 @@ def test_codex_requests_are_whole():
 def test_a_card_that_cannot_hold_it_offers_only_deny(monkeypatch):
     from gateway.platforms.base_exec_approval import code_fence
     from gateway.run_turn_runner_approval_text import _cutting_text_prompt
-    adapter = SimpleNamespace(max_message_length_for_chat=lambda _: 1000, message_len_fn_for_chat=lambda _: len)
+    adapter = SimpleNamespace(splits_long_messages=False, max_message_length_for_chat=lambda _: 1000, message_len_fn_for_chat=lambda _: len)
     data, _ = _ask(monkeypatch, _mcp_tool)
     prompt, deny_only = _cutting_text_prompt(adapter, "c", data["command"], data["description"], "/")
     assert deny_only and "/deny" in prompt and "/approve" not in prompt and code_fence("")

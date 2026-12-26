@@ -288,6 +288,23 @@ def ea_fenced_t(key: str, body: str, **fields: Any) -> str:
     return text
 
 
+def as_code(text: str) -> str:
+    """A reason as code, so that none of it looks like Hermes's own words."""
+    if "\n" in text or len(text) > 500:  # a block can be split between messages
+        fence = code_fence(text)
+        return f"\n{fence}\n{text}\n{fence}"
+    ticks = "`" * (max(map(len, re.findall("`+", text)), default=0) + 1)
+    return f"{ticks} {text} {ticks}" if "`" in text else f"`{text}`"
+
+
+def messages_needed(adapter: Any, chat_id: str, content: str) -> float:
+    """How many messages ``adapter.send`` makes of this, or infinity if any would lose its formatting."""
+    content = adapter.format_message(content)
+    chunks = adapter.truncate_message(content, adapter.max_message_length_for_chat(chat_id),
+                                      len_fn=adapter.message_len_fn_for_chat(chat_id))
+    return len(chunks) if adapter._ea_keeps_formatting(content, chunks) else float("inf")
+
+
 def fit_fenced(command: str, fit) -> tuple[str, str]:
     """``(shown, fence)``: the fence is sized from the text actually shown, not the whole ``command``, so
     a long backtick run the cut drops cannot inflate the card past the platform cap. ``fit(fence)``
@@ -441,9 +458,8 @@ def send_cannot_prove_whole(adapter: Any, chat_id: str, content: str) -> bool:
     # ``send`` reports success even when a chunk cap (Discord's, Telegram's) swapped the tail for a notice;
     # count chunks in the chat's own units (Telegram splits by UTF-16) so the count matches ``send``.
     cap = getattr(adapter, "MAX_SPLIT_MESSAGES", 0) or getattr(adapter, "_EA_MAX_MESSAGES", 0)
-    if cap and (len(content) > cap * adapter.max_message_length_for_chat(chat_id) or len(adapter.truncate_message(
-            adapter.format_message(content), adapter.max_message_length_for_chat(chat_id),
-            len_fn=adapter.message_len_fn_for_chat(chat_id))) > cap):
+    if cap and (len(content) > cap * adapter.max_message_length_for_chat(chat_id)
+                or messages_needed(adapter, chat_id, content) > cap):
         return True
     # A send that cannot report a lost chunk (the relay: its connector splits, and the wire result has no
     # partial field) proves delivery only when the content fits one message.
