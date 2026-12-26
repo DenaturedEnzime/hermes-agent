@@ -1,4 +1,4 @@
-"""Matrix outbound HTML: allowlist sanitizer and TeX (``$...$``) -> ``data-mx-maths`` expansion.
+"""Matrix outbound HTML: allowlist sanitizer and TeX (``$$...$$``) -> ``data-mx-maths`` expansion.
 
 Shared by the live adapter and the standalone sender so both emit the same ``formatted_body``.
 """
@@ -10,45 +10,37 @@ from html import escape as _html_escape
 from html.parser import HTMLParser
 
 
-# --- LaTeX math ($...$, $$...$$) -> Element data-mx-maths markup ---
-# Element (feature_latex_maths) typesets <div|span data-mx-maths="TEX"> at display time.
+# --- LaTeX math ($$...$$) -> Element data-mx-maths markup ---
+# Element (feature_latex_maths) typesets <div data-mx-maths="TEX"> at display time.
+# Single dollars stay text: ``$HOME/$(id -u)`` and prices look the same as inline math.
 # Our sanitizer allowlists tags/attrs, so data-mx-maths cannot pass through HTML
 # sanitization directly. Instead, math is swapped for opaque sentinel tokens before
 # Markdown conversion (protecting TeX from escaping) and expanded back to math
 # markup by the sanitizer, in text nodes only: a token in an attribute value
-# (a link URL) reverts to its $source$, since markup there would break out of
-# the quoted value. Tokens are plain printable text with no special
-# HTML/Markdown meaning, so the Markdown converter passes them through verbatim.
-_TEX_TOKEN_RE = re.compile(r"HERMESTEX(?:DISPLAY|INLINE)(\d+)HERMESTEXEND")
-_TEX_DISPLAY_TOKEN = "HERMESTEXDISPLAY%dHERMESTEXEND"
-_TEX_INLINE_TOKEN = "HERMESTEXINLINE%dHERMESTEXEND"
+# (a link URL) reverts to its $$source$$, since markup there would break out of
+# the quoted value, and so does one in code, which has to show exactly what was
+# written. Tokens are plain printable text with no special HTML/Markdown
+# meaning, so the Markdown converter passes them through verbatim.
+_TEX_TOKEN_RE = re.compile(r"HERMESTEX(\d+)HERMESTEXEND")
+_TEX_TOKEN = "HERMESTEX%dHERMESTEXEND"
 
 
-def _latex_to_tokens(text: str) -> tuple[str, list[tuple[str, str]]]:
-    """Replace ``$$...$$``/``$...$`` with sentinel tokens.
+def _latex_to_tokens(text: str) -> tuple[str, list[str]]:
+    """Replace ``$$...$$`` with sentinel tokens; returns the text and what was between the dollars.
 
-    Returns the tokenized text plus an ordered ``(tag, tex)`` store, where tag
-    is ``div`` for display math and ``span`` for inline math. Dollars that do
-    not form a pair (prices, literals) are left untouched.
-    """
-    if not text or "$" not in text:
+    Never across a backtick, or the token would swallow the start or end of inline code."""
+    if not text or "$$" not in text:
         return text, []
-    store: list[tuple[str, str]] = []
+    store: list[str] = []
 
-    def _sub_display(match: re.Match[str]) -> str:
-        store.append(("div", match.group(1).strip()))
-        return _TEX_DISPLAY_TOKEN % (len(store) - 1)
+    def _sub(match: re.Match[str]) -> str:
+        store.append(match.group(1))
+        return _TEX_TOKEN % (len(store) - 1)
 
-    def _sub_inline(match: re.Match[str]) -> str:
-        store.append(("span", match.group(1).strip()))
-        return _TEX_INLINE_TOKEN % (len(store) - 1)
-
-    text = re.sub(r"\$\$([^\n$]+?)\$\$", _sub_display, text)
-    text = re.sub(r"(?<![\\$\w])\$([^\n$]+?)\$(?!\w)", _sub_inline, text)
-    return text, store
+    return re.sub(r"\$\$([^\n$`]+?)\$\$", _sub, text), store
 
 
-def _tokens_to_mx_maths(html: str, store: list[tuple[str, str]]) -> str:
+def _tokens_to_mx_maths(html: str, store: list[str]) -> str:
     """Expand sentinel tokens into ``data-mx-maths`` markup (TeX HTML-escaped)."""
 
     def _expand(match: re.Match[str]) -> str:
@@ -57,28 +49,26 @@ def _tokens_to_mx_maths(html: str, store: list[tuple[str, str]]) -> str:
             # Not one of our tokens (user-typed text that collides with the
             # sentinel format) — leave it verbatim.
             return match.group(0)
-        tag, tex = store[idx]
-        escaped = _html_escape(tex, quote=True)
-        return f'<{tag} data-mx-maths="{escaped}">{escaped}</{tag}>'
+        escaped = _html_escape(store[idx].strip(), quote=True)
+        return f'<div data-mx-maths="{escaped}">{escaped}</div>'
 
     return _TEX_TOKEN_RE.sub(_expand, html)
 
 
-def _tokens_to_tex_source(text: str, store: list[tuple[str, str]]) -> str:
-    """Turn sentinel tokens back into their ``$tex$``/``$$tex$$`` source text."""
+def _tokens_to_tex_source(text: str, store: list[str]) -> str:
+    """Turn sentinel tokens back into exactly the ``$$tex$$`` they replaced."""
 
     def _restore(match: re.Match[str]) -> str:
         idx = int(match.group(1))
         if idx >= len(store):
             return match.group(0)
-        tag, tex = store[idx]
-        return f"$${tex}$$" if tag == "div" else f"${tex}$"
+        return f"$${store[idx]}$$"
 
     return _TEX_TOKEN_RE.sub(_restore, text)
 
 
-def _sanitize_matrix_html(html: str, tex_store: list[tuple[str, str]] | None = None) -> str:
-    """Allowlist-sanitize ``html``; TeX tokens expand to ``data-mx-maths`` only in text nodes."""
+def _sanitize_matrix_html(html: str, tex_store: list[str] | None = None) -> str:
+    """Allowlist-sanitize ``html``; TeX tokens expand to ``data-mx-maths`` only in text nodes outside code."""
     sanitizer = _MatrixHtmlSanitizer(tex_store)
     try:
         sanitizer.feed(html or "")
@@ -96,10 +86,11 @@ class _MatrixHtmlSanitizer(HTMLParser):
         "p", "pre", "s", "strike", "strong", "table", "tbody", "td", "th", "thead", "tr", "ul"}
     _VOID_TAGS = {"br", "hr"}
 
-    def __init__(self, tex_store: list[tuple[str, str]] | None = None) -> None:
+    def __init__(self, tex_store: list[str] | None = None) -> None:
         super().__init__(convert_charrefs=False)
         self._parts: list[str] = []
         self._skip_depth = 0
+        self._code_depth = 0
         self._tex_store = tex_store or []
 
     @staticmethod
@@ -129,6 +120,7 @@ class _MatrixHtmlSanitizer(HTMLParser):
         if tag in {"script", "style"}:
             self._skip_depth += 1
         elif not self._skip_depth and tag in self._ALLOWED_TAGS:
+            self._code_depth += tag in {"code", "pre"}
             self._parts.append(f"<{tag}>" if tag in self._VOID_TAGS else f"<{tag}{self._safe_attrs(tag, attrs)}>")
 
     def handle_endtag(self, tag: str) -> None:
@@ -138,6 +130,8 @@ class _MatrixHtmlSanitizer(HTMLParser):
             return
         if self._skip_depth or tag not in self._ALLOWED_TAGS or tag in self._VOID_TAGS:
             return
+        if tag in {"code", "pre"} and self._code_depth:
+            self._code_depth -= 1
         self._parts.append(f"</{tag}>")
 
     def _emit(self, text: str) -> None:
@@ -145,7 +139,10 @@ class _MatrixHtmlSanitizer(HTMLParser):
             self._parts.append(text)
 
     def handle_data(self, data: str) -> None:
-        self._emit(_tokens_to_mx_maths(_html_escape(data), self._tex_store))
+        if self._code_depth:
+            self._emit(_html_escape(_tokens_to_tex_source(data, self._tex_store)))
+        else:
+            self._emit(_tokens_to_mx_maths(_html_escape(data), self._tex_store))
 
     def handle_entityref(self, name: str) -> None:
         self._emit(f"&{name};")
