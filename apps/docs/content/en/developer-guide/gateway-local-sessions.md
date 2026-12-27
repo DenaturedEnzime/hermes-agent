@@ -54,7 +54,8 @@ every reconnect, and ignores an error reply (an older owner refuses the unknown 
 call only). An owner listing `client-identity-v1` in `runtime.describe` capabilities keeps it for
 the connection's life; a malformed label leaves the earlier one in place and answers `4001` (an
 unknown key in it `4000`, like any unknown param). The Desktop app sends `hermes-desktop` /
-`desktop` and the Webapp `hermes-webapp` / `webapp`.
+`desktop`, the Webapp `hermes-webapp` / `webapp`, and the classic CLI and the TUI `hermes-cli` and
+`hermes-tui`, both `tui`.
 
 An owner listing `client-activity-v1` answers `client.capabilities` with `client_activity: true`
 on a connection that keeps presence (a WebSocket; stdio answers `false`), and only then does a

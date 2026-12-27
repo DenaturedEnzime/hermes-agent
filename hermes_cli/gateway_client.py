@@ -361,7 +361,8 @@ def outside_restart_wait():
 
 
 @asynccontextmanager
-async def connect_gateway(endpoint=None, subject=None, *, max_size=DEFAULT_MAX_FRAME_BYTES, sessions_only=None):
+async def connect_gateway(endpoint=None, subject=None, *, max_size=DEFAULT_MAX_FRAME_BYTES, sessions_only=None,
+                          announce=None):
     """Attach to this home's owner. ``endpoint``: an already-discovered ready owner to dial as-is
     (maintenance that must never start a gateway); default ensures one, starting it if needed.
     ``sessions_only``: a gateway this call has to start serves sessions only (no messaging platform,
@@ -371,6 +372,7 @@ async def connect_gateway(endpoint=None, subject=None, *, max_size=DEFAULT_MAX_F
     ``subject``: mint the ticket for this principal (the caller's authenticated dashboard user)
     rather than the socket identity; only a peer the owner already trusts may name one.
     ``max_size``: the largest frame accepted; a ``session.resume`` answer carries the whole history.
+    ``announce``: which client this is (``client.capabilities {client}``), a label for attribution only.
     Inside ``outside_restart_wait()`` an owner in a restart's after-turn wait is refused as
     ``draining`` (``restart_wait``) instead of attached, and the ticket carries that policy so the
     owner also refuses the socket when the wait opens between discovery and the dial."""
@@ -430,6 +432,10 @@ async def connect_gateway(endpoint=None, subject=None, *, max_size=DEFAULT_MAX_F
             if protocols and ws.subprotocol != GATEWAY_WS_PROTOCOL:
                 raise GatewayClientError("Gateway protocol mismatch; update/restart required")
             async with GatewayClient(ws) as client:
+                if announce is not None:
+                    # Before anything else, so that every turn carries it. An older owner refuses it.
+                    with suppress(GatewayRPCError, TimeoutError):
+                        await client.rpc("client.capabilities", client=announce)
                 yield client
     except GatewayClientError:
         raise

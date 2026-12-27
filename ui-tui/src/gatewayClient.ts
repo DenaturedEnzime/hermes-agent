@@ -17,6 +17,7 @@ export class GatewayClient extends SharedGatewayClient {
   constructor(bootstrap: ConnectGateway = bootstrapLocalGateway) {
     super({
       attachUrl: envUrl('HERMES_TUI_GATEWAY_URL'),
+      clientIdentity: () => ({ kind: 'tui', name: 'hermes-tui' }),
       connect: bootstrap,
       fallbackWebSocket: UndiciWebSocket as unknown as typeof WebSocket,
       terminalConnectFailure: error =>

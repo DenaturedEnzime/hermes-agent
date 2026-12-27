@@ -11,6 +11,7 @@ the loop thread itself is a deadlock and raises.
 from __future__ import annotations
 
 import asyncio
+from functools import partial
 import json
 import logging
 import queue
@@ -356,7 +357,7 @@ class GatewayConnection:
         connect = self._connect
         if connect is None:
             from hermes_cli.gateway_client import connect_gateway
-            connect = connect_gateway
+            connect = partial(connect_gateway, announce={"name": "hermes-cli", "kind": "tui"})
         try:
             async with connect() as client:
                 if self.epoch:
