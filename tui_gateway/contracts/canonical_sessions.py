@@ -277,6 +277,9 @@ class CanonicalSubmitParams(CanonicalSessionParams):
     # titler input only, never model input.
     display_kind: Literal['hidden'] | None = None
     title_preview: str | None = None
+    # What the user typed where the client turned it into another prompt (the classic CLI's /plan, /learn
+    # and /init): for plugins, never model input. Only for an owner whose ready frame has ``typed_text``.
+    typed_text: str | None = None
     # Classic CLI per-turn inputs, committed per admission (``cli_turn_v1``): who wrote the turn
     # (memory attribution only), the model-facing text when it differs from the persisted ``text``
     # (voice prefix, model-switch / skills-reload notes) and a one-turn ``/model --once`` override.

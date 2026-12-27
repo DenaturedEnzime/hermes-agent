@@ -31,7 +31,8 @@ async def test_display_fields_are_admitted_and_bound_to_their_own_turn(tmp_path,
     preview = 'P' * 1500
     try:
         await connection.dispatch({'id': 1, 'method': 'session.resume', 'params': {'session_id': 's'}})
-        for rid, extra in (('paste', {'title_preview': preview}), ('hidden', {'display_kind': 'hidden'}), ('plain', {})):
+        for rid, extra in (('paste', {'title_preview': preview}), ('hidden', {'display_kind': 'hidden'}),
+                           ('command', {'typed_text': '/plan a trip'}), ('plain', {'typed_text': ' '})):
             reply = await connection.dispatch({'id': 2, 'method': 'prompt.submit', 'params': {
                 'session_id': 's', 'submission_id': rid, 'text': rid, **extra}})
             assert reply.get('result', {}).get('status') == 'queued', reply
@@ -40,16 +41,21 @@ async def test_display_fields_are_admitted_and_bound_to_their_own_turn(tmp_path,
         refused = await connection.dispatch({'id': 3, 'method': 'prompt.submit', 'params': {
             'session_id': 's', 'submission_id': 'minted', 'text': 'x', 'display_kind': 'internal_notification'}})
         assert refused['error']['message'] == 'invalid_params', refused
+        refused = await connection.dispatch({'id': 4, 'method': 'prompt.submit', 'params': {
+            'session_id': 's', 'submission_id': 'minted', 'text': 'x', 'typed_text': ['/plan']}})
+        assert refused['error']['message'] == 'invalid_params', refused
     finally:
         await connection.close()
 
     rows = {row.request_id: row for row in authority.persistence.admissions.list(session_id='s', pending_only=False)}
     assert rows['paste'].payload['display_v1'] == {'title_preview': 'P' * 1000}
     assert rows['hidden'].payload['display_v1'] == {'kind': 'hidden'}
+    assert rows['command'].payload['display_v1'] == {'typed_text': '/plan a trip'}
     assert 'display_v1' not in rows['plain'].payload and 'minted' not in rows
     assert seen == [
         ('paste', None, {'title_preview': 'P' * 1000}, None, {}),
         ('hidden', 'hidden', {}, None, {}),
+        ('command', None, {}, None, {}),
         ('plain', None, {}, None, {}),
     ]
 
@@ -114,3 +120,13 @@ def test_real_daemon_persists_hidden_rows_and_the_paste_title_preview(tmp_path, 
     assert paste_kind is None and json.loads(paste_meta)['title_preview'] == 'Quarterly revenue notes PREVIEW_ONLY'
     # The preview is titler input only: it never reaches the model turn.
     assert model.requests and not any('PREVIEW_ONLY' in json.dumps(r['messages']) for r in model.requests)
+
+
+def test_merged_prompts_are_not_what_one_of_them_was_typed_as():
+    from gateway.session_queue_batch import compile_claim
+    rows = [{'admission_id': name, 'request_id': name, 'intent': 'queue', 'payload': payload} for name, payload in (
+        ('plan', {'text': 'Plan this: a trip', 'display_v1': {'typed_text': '/plan a trip'}}),
+        ('more', {'text': 'by train'}))]
+    merged = compile_claim(rows[0], rows)['payload']
+    assert merged['text'] == 'Plan this: a trip\n\nby train' and not merged['display_v1']
+    assert rows[0]['payload']['display_v1'] == {'typed_text': '/plan a trip'}  # the admission keeps it

@@ -5834,6 +5834,7 @@ export interface CanonicalSubmitParams {
   voice_aside?: VoiceAside | null
   display_kind?: 'hidden' | null
   title_preview?: string | null
+  typed_text?: string | null
   turn_author?: CanonicalTurnAuthor | null
   api_text?: string | null
   model_override?: CanonicalModelOverride | null
@@ -6420,6 +6421,7 @@ export interface GatewayReadyPayload {
   heartbeat?: boolean | null
   session_authority?: boolean | null
   reply_surface?: boolean | null
+  typed_text?: boolean | null
   skin_etag?: string
   skin_profile?: string | null
   profile_skins?: Record<string, SkinPayload> | null

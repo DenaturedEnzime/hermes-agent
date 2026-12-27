@@ -248,6 +248,7 @@ class GatewayAgent:
         # The client surface of the next turn (``"voice-live"`` for a CLI Grok Voice hand-off),
         # set by the CLI each turn and sent as ``prompt.submit``'s ``surface``.
         self._client_surface_pending: str | None = None
+        self._typed_text_pending = ""
         self._auto_load_skills_result = None
         self._auto_load_skills_resolved = False
         self._session_db_created = True
@@ -813,6 +814,8 @@ class GatewayAgent:
             params["voice_turn"] = True
         if self._client_surface_pending:
             params["surface"] = self._client_surface_pending
+        if self._typed_text_pending:
+            params["typed_text"] = self._typed_text_pending
         staged = self._pending_cli_user_message
         if isinstance(staged, dict) and staged.get("display_kind"):
             params["display_kind"] = staged["display_kind"]

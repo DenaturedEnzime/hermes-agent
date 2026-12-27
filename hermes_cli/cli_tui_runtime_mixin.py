@@ -102,6 +102,8 @@ class CLITuiRuntimeMixin:
         """Route one submitted input: file drop, /resume pick, ! shell, slash command, or a chat turn."""
         from cli import _DIM, _PASTE_REF_RE, _RST, _cprint, _detect_file_drop, _looks_like_slash_command, _strip_leaked_bracketed_paste_wrappers, _strip_leaked_terminal_responses_with_meta
         from agent.completion_notices.rendering import TimelineNotification
+        from hermes_cli.cli_loops_mixin import AutomaticPrompt
+        original = user_input
         self._tui_dock_drop_dequeued()
         user_input, is_voice_input, is_seeded_query = self._tui_unwrap_input(user_input)
         if not user_input:
@@ -160,6 +162,7 @@ class CLITuiRuntimeMixin:
 
         if isinstance(user_input, str) and _PASTE_REF_RE.search(user_input):
             user_input = self._expand_paste_references(user_input)
+        user_input = AutomaticPrompt.carry(user_input, original, self._expand_paste_references)  # ty: ignore[missing-attribute]
         _cprint("")
         self._print_user_message_preview(notification_preview or user_input)
 

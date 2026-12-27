@@ -13,6 +13,23 @@ from rich.markup import escape as _escape
 from session_rules.automation import DEFAULT_MAX_TURNS
 
 
+class AutomaticPrompt(str):
+    """A queued prompt nobody typed as it is. ``typed``: the command it stands for, as it was typed."""
+
+    typed: str
+
+    def __new__(cls, text, *, typed=""):
+        item = super().__new__(cls, text)
+        item.typed = typed
+        return item
+
+    @classmethod
+    def carry(cls, text, origin, expand):
+        """``text``, still standing for what ``origin`` did after the input loop rebuilt the string."""
+        typed = getattr(origin, "typed", "")
+        return cls(text, typed=expand(typed)) if typed else text
+
+
 class GoalReminder(str):
     """Only automatic queue entries are revocable; identical user text is still a user message."""
 

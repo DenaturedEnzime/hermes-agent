@@ -886,6 +886,8 @@ class _ChatTurn:
     voice_input: bool = False
     # The submitted user message — a realtime supervisor consult is matched by it.
     message: Any = None
+    # The command ``message`` was built from, as the user typed it.
+    typed: str = ""
 from hermes_cli.cli_chat_turn_mixin import CLIChatTurnMixin
 
 

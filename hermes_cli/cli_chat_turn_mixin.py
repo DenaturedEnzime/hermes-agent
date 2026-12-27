@@ -271,13 +271,14 @@ class CLIChatTurnMixin:
         self._sync_fallback_chain_with_config(agent)  # chain added after this chat opened reaches this turn
         if hasattr(agent, "set_turn_attachments"):  # gateway-backed: uploads only what the user attached
             agent.set_turn_attachments(images or ())
+        typed = getattr(message, "typed", "")
         message = self._chat_route_images(message, images)
 
         if isinstance(message, str) and not isinstance(message, TimelineNotification):
             # ``@`` references are expanded once, by the gateway, against this session's cwd.
             # Lone surrogates (rich-text clipboard paste) crash the OpenAI SDK's JSON serialization.
             from agent.message_sanitization import _sanitize_surrogates
-            message = _sanitize_surrogates(message)
+            message = _sanitize_surrogates(str(message))
 
         self._chat_stage_user_message(agent, message)
         if isinstance(message, TimelineNotification):
@@ -289,7 +290,7 @@ class CLIChatTurnMixin:
 
         from agent.notification_presentation import notification_config_snapshot, notification_policy_snapshot
         with notification_policy_snapshot(agent, "cli", notification_config_snapshot()):
-            turn = _ChatTurn(message=message)
+            turn = _ChatTurn(message=message, typed=typed)
             from gateway.warning_notifications import diagnostic_turn_muted
             turn.mute_notification_reply = diagnostic_turn_muted(
                 agent._pending_cli_user_message.get("display_metadata"), "cli", agent._notification_config)
@@ -533,6 +534,7 @@ class CLIChatTurnMixin:
             _approval_session_token = None
         agent_message = message
         self.agent._voice_turn_pending = turn.voice_input
+        self.agent._typed_text_pending = turn.typed  # ty: ignore[missing-attribute]
         self.agent._client_surface_pending = (self._voice_realtime_turn_surface(message)  # ty: ignore[missing-attribute]
                                               if getattr(self, "_voice_rt_ctrl", None) is not None else None)
         # One-shot /model and /reload skills notes; _prepend_note_to_message also handles

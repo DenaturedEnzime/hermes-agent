@@ -12506,6 +12506,18 @@
             "default": null,
             "title": "Title Preview"
           },
+          "typed_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Typed Text"
+          },
           "turn_author": {
             "anyOf": [
               {
@@ -20766,6 +20778,18 @@
             ],
             "default": null,
             "title": "Reply Surface"
+          },
+          "typed_text": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Typed Text"
           },
           "skin_etag": {
             "default": "",

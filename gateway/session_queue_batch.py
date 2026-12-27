@@ -124,6 +124,7 @@ def compile_claim(claim, batch):
     prompts = [r for r in batch if not automation_descriptor(r['payload'])]
     payload = deepcopy((prompts or batch)[0]['payload'])
     payload['text'] = _join(batch)
+    payload.get('display_v1', {}).pop('typed_text', None)  # it's what one of them was typed as
     if prompts:
         if any('api_text' in r['payload'].get('cli_turn_v1', {}) for r in prompts):
             payload.setdefault('cli_turn_v1', {})['api_text'] = _join(batch, api=True)
