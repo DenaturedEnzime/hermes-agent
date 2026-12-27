@@ -82,6 +82,11 @@ Shared sessions can be useful for a collaborative room, but they also mean:
 - one person's long tool-heavy task can bloat everyone else's context
 - one person's in-flight run can interrupt another person's follow-up in the same room
 
+Hermes refers to other sessions as `@session:<profile>/<id>`, which its own apps open. In Matrix, the reference to a
+session in the same room becomes a link to its thread, labelled with its title, or only the title if it has no
+thread. For a terminal or app session, the title is shown only when nobody but you and Hermes is in the room. The
+reference stays as text for any other session, in code and links, and when the lookup fails.
+
 ### Mention and Threading Configuration
 
 You can configure mention and auto-threading behavior via environment variables or `config.yaml`:
