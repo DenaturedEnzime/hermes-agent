@@ -36,7 +36,7 @@ def _origin_user_id(entry: dict) -> str:
 def mirror_to_session(
     platform: str, chat_id: str, message_text: str, source_label: str = "cli", thread_id: Optional[str] = None,
     user_id: Optional[str] = None, role: str = "assistant", session_id: Optional[str] = None,
-    display_metadata: Optional[dict] = None,
+    display_metadata: Optional[dict] = None, api_content: Optional[str] = None,
 ) -> bool:
     """Append a delivery-mirror message to the target session's SQLite transcript.
 
@@ -61,7 +61,7 @@ def mirror_to_session(
             return False
         payload = {
             "role": role, "content": message_text, "timestamp": datetime.now().isoformat(),
-            "mirror": True, "mirror_source": source_label,
+            "mirror": True, "mirror_source": source_label, "api_content": api_content,
         }
         if isinstance(display_metadata, dict) and display_metadata:
             payload["display_metadata"] = display_metadata
@@ -158,6 +158,7 @@ def _append_to_sqlite(session_id: str, message: dict) -> None:
             NewMessage(
                 role=message.get("role", "assistant"),
                 content=message.get("content"),
+                api_content=message.get("api_content"),
                 display_metadata=meta or None,
             ),
         )
