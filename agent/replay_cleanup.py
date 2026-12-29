@@ -15,7 +15,8 @@ from agent.tool_dispatch_helpers import make_tool_result_message
 from tools.results import tool_may_have_side_effect
 from session_rules.recovery import DANGLING_NOTICES
 from session_rules.tool_outcomes import is_interrupted_tool_result
-from session_rules.turns import drop_stale_api_content, drop_typed_ask
+from session_rules.replay_blocks import ORDERED_REPLAY_SIDECARS
+from session_rules.turns import TOOL_CALL_UIDS, carries_scheduled_post, drop_stale_api_content, drop_typed_ask
 from session_rules.voice_transcripts import without_voice_transcript
 from hermes_cli.timefmt import coerce_epoch
 
@@ -47,6 +48,19 @@ def _orphan_recovery(name: str, notices: tuple) -> tuple:
     return "none", notices[1]
 
 
+_CALL_FIELDS = frozenset({
+    "tool_calls", TOOL_CALL_UIDS, "finish_reason", "reasoning", "reasoning_content", "reasoning_details",
+    "codex_reasoning_items", "codex_message_items", *ORDERED_REPLAY_SIDECARS,
+})
+
+
+def _scheduled_post_of(msg: dict[str, Any]) -> list[dict[str, Any]]:
+    """The scheduled job's post merged into a call row that is being stripped, if any."""
+    if not carries_scheduled_post(msg):
+        return []
+    return [{key: value for key, value in msg.items() if key not in _CALL_FIELDS}]
+
+
 def strip_interrupted_tool_tails(agent_history: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Strip interrupted assistant→tool blocks anywhere in history (a queued user message may follow one).
     Read-only blocks are dropped; blocks with a side-effecting call are KEPT with the interrupted results
@@ -76,6 +90,7 @@ def strip_interrupted_tool_tails(agent_history: list[dict[str, Any]]) -> list[di
                 else:
                     logger.debug("Stripping interrupted read-only assistant→tool replay block (indices %d–%d, tool_results=%d)",
                                  i, j - 1, len(tool_results))
+                    cleaned.extend(_scheduled_post_of(msg))
                 i = j
                 continue
         if msg.get("role") == "tool" and is_interrupted_tool_result(msg.get("content", "")):
@@ -112,7 +127,7 @@ def strip_dangling_tool_call_tail(agent_history: list[dict[str, Any]]) -> list[d
         logger.warning("Recovered dangling side-effecting tool call(s) as UNKNOWN instead of erasing them")
         return recovered
     logger.debug("Stripping dangling unanswered read-only assistant(tool_calls) tail (%d call(s))", len(tool_calls))
-    return agent_history[:-1]
+    return agent_history[:-1] + _scheduled_post_of(last)
 
 
 def sanitize_replay_history(agent_history: list[dict[str, Any]]) -> list[dict[str, Any]]:
