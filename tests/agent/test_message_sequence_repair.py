@@ -296,23 +296,15 @@ def test_repair_keeps_two_parallel_calls_answered_by_mixed_variants():
     ]
 
 
-def test_repair_merge_drops_stale_api_content_sidecar_on_surviving_turn():
-    """A pre-existing ``api_content`` sidecar on the surviving (first)
-    assistant turn must be dropped when the merge rewrites ``content`` —
-    otherwise the sidecar (which takes priority over ``content`` at
-    API-build time, see ``conversation_loop``'s ``api_messages`` build)
-    replays the STALE pre-merge bytes on the next call, silently discarding
-    everything the merge just concatenated on. Same stale-field-survives-
-    the-merge shape as the ``tool_calls`` gap above (#77921), for the
-    ``api_content`` field instead.
-    """
+def test_repair_merge_rebuilds_api_content_sidecar_after_content_rewrite():
+    """A pre-existing ``api_content`` sidecar is kept and extended from both merged rows."""
     agent = _bare_agent()
     messages = [
         {"role": "user", "content": "Q1"},
         {
             "role": "assistant",
             "content": "first reply",
-            "api_content": "first reply (stale pre-merge bytes)",
+            "api_content": "first reply (existing wire bytes)",
         },
         {"role": "assistant", "content": "second reply"},
     ]
@@ -321,7 +313,7 @@ def test_repair_merge_drops_stale_api_content_sidecar_on_surviving_turn():
 
     assert repairs == 1
     assert len(messages) == 2
-    assert "api_content" not in messages[1]
+    assert messages[1]["api_content"] == "first reply (existing wire bytes)\nsecond reply"
     assert messages[1]["content"] == "first reply\nsecond reply"
 
 

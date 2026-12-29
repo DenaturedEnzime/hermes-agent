@@ -1476,21 +1476,32 @@ def _merge_assistant_into(prev: dict, msg: dict) -> bool:
         prev["reasoning_content"] = msg["reasoning_content"]
         reasoning_carried = True
     # A stale ``api_content`` sidecar overrides ``content`` at API-build time and would replay
-    # pre-merge bytes; drop it only when content actually changed.
+    # pre-merge bytes; rebuild it only when content actually changed.
     # ``prev`` may carry an ``api_content`` sidecar (the exact bytes previously sent to the API, e.g. a
     # sanitize-divergence stamp — see ``_flush_messages_to_session_db``) from BEFORE this merge. The sidecar
     # takes priority over ``content`` at API-build time (``conversation_loop``'s ``api_messages`` build
     # substitutes it back in for role ``assistant``), so leaving it in place while ``prev["content"]``
     # changes would silently replay the pre-merge bytes and discard everything this merge just concatenated
     # on — the same stale-field-survives-the-merge shape as the ``tool_calls`` gap above, just for a
-    # different field. Only drop it when the merge actually changed the resulting value (e.g. the later
+    # different field. Only rebuild it when the merge actually changed the resulting value (e.g. the later
     # turn's content is ``None``, or either side is multimodal/list — both branches skip the reassignment
     # and ``prev["content"]`` is untouched; a falsy ``new_content`` that strips to nothing also leaves
     # ``joined`` equal to the original ``prev_content``): in those cases the sidecar is still the exact
     # bytes previously sent for the UNCHANGED content, and dropping it would break the prompt-cache replay
-    # invariant for no reason.
+    # invariant for no reason. A rebuilt sidecar joins what each row sent: its own sidecar, else its content.
     if content_rewritten:
+        prev_api_content = prev.get("api_content")
+        msg_api_content = msg.get("api_content")
+        has_api_content = isinstance(prev_api_content, str) or isinstance(msg_api_content, str)
         drop_stale_api_content(prev)
+        if has_api_content:
+            api_parts = [
+                prev_api_content if isinstance(prev_api_content, str) else prev_content,
+                msg_api_content if isinstance(msg_api_content, str) else new_content,
+            ]
+            merged_api_content = "\n".join(part for part in api_parts if isinstance(part, str) and part)
+            if merged_api_content != prev.get("content"):
+                prev["api_content"] = merged_api_content
     # The persist marker asserts the whole row is durable (content, tool_calls, reasoning sidecar), so
     # any merged field stales it; pop it or the flush scan identity-skips the merged dict and the DB
     # keeps the pre-merge row. The caller recomputes the flush cursor for the surviving sequence.
