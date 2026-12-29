@@ -1404,7 +1404,7 @@ class ContextCompressor(
         parts, call_index, call_count = [], {}, 0
         for msg in turns:
             role = msg.get("role", "unknown")
-            content = _voice_transcripts.user_row_content(msg)
+            content = msg["api_content"] if _turns.carries_scheduled_post(msg) else _voice_transcripts.user_row_content(msg)
             if isinstance(content, list):
                 content = "\n".join(_summary_part_text(part) for part in content if isinstance(part, (dict, str)))
             content = _redact_compaction_text(content or "")

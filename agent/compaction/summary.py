@@ -883,7 +883,7 @@ class SummaryGenerationMixin:
             role = msg.get("role", "unknown")
             source = _turns.user_row_provenance(msg, for_task=True) if role == "user" else None
             synthetic_user = source is not None and source.is_synthetic
-            content = msg.get("content")
+            content = msg["api_content"] if _turns.carries_scheduled_post(msg) else msg.get("content")
             if source is not None and not synthetic_user:
                 content = _voice_transcripts.user_row_content(msg, _typed_user_text(source.human_text))
             # Keep results as internal evidence, but do not recursively embed old summaries.

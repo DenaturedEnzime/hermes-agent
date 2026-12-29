@@ -62,6 +62,7 @@ from session_rules.turns import (
 from agent.tool_dispatch_helpers import make_tool_result_message
 from hermes_cli.timefmt import coerce_epoch
 from session_rules.recovery import DANGLING_NOTICES
+from session_rules.replay_blocks import ORDERED_REPLAY_SIDECARS
 from session_rules.tool_outcomes import is_interrupted_tool_result
 from session_rules.voice_transcripts import without_voice_transcript
 from tools.results import strip_archive_list, tool_may_have_side_effect
@@ -814,6 +815,8 @@ class HandoffAndInflightMixin:
         if _template_visible_role(carrier) == "assistant" and (
             _last_template_visible_role(compressed[: compressed.index(carrier)]) != "user"
         ):
+            if _turns.carries_scheduled_post(carrier):
+                carrier["content"] = carrier.pop("api_content")  # keep the post labelled in a user row
             carrier["role"] = "user"
             return True
         return False
@@ -967,10 +970,12 @@ class HandoffAndInflightMixin:
             from session_rules.turns import message_uid_or_none
 
             if uid := message_uid_or_none(turn.ask):
-                kept, role = list(compressed), carrier.get("role")
+                kept, kept_carrier, role = list(compressed), dict(carrier), carrier.get("role")
                 if self._drop_live_copies(compressed, carrier, uid) is None or not takes_copy() or (
                         carrier.get("role") != role and _next_visible_role(compressed, carrier) == "user"):
-                    compressed[:], carrier["role"] = kept, role  # a reopened window would join two user rows
+                    compressed[:] = kept  # a reopened window would join two user rows
+                    carrier.clear()
+                    carrier.update(kept_carrier)
                     ask_copy = None
         else:
             ask_copy = None
@@ -1344,6 +1349,19 @@ def _orphan_recovery(name: str, notices: tuple) -> tuple:
     return "none", notices[1]
 
 
+_CALL_FIELDS = frozenset({
+    "tool_calls", _turns.TOOL_CALL_UIDS, "finish_reason", "reasoning", "reasoning_content", "reasoning_details",
+    "codex_reasoning_items", "codex_message_items", *ORDERED_REPLAY_SIDECARS,
+})
+
+
+def _scheduled_post_of(msg: dict[str, Any]) -> list[dict[str, Any]]:
+    """The scheduled job's post merged into a call row that is being stripped, if any."""
+    if not _turns.carries_scheduled_post(msg):
+        return []
+    return [{key: value for key, value in msg.items() if key not in _CALL_FIELDS}]
+
+
 def strip_interrupted_tool_tails(agent_history: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Strip interrupted assistant→tool blocks anywhere in history (a queued user message may follow one).
     Read-only blocks are dropped; blocks with a side-effecting call are KEPT with the interrupted results
@@ -1376,6 +1394,7 @@ def strip_interrupted_tool_tails(agent_history: list[dict[str, Any]]) -> list[di
                 else:
                     logger.debug("Stripping interrupted read-only assistant→tool replay block (indices %d–%d, tool_results=%d)",
                                  i, j - 1, len(tool_results))
+                    cleaned.extend(_scheduled_post_of(msg))
             else:
                 cleaned.extend(agent_history[i:j])  # none of these results is interrupted: each was just parsed
             i = j
@@ -1415,7 +1434,7 @@ def strip_dangling_tool_call_tail(agent_history: list[dict[str, Any]]) -> list[d
         logger.warning("Recovered dangling tool call(s) as orphan-recovery results instead of erasing them")
         return recovered
     logger.debug("Stripping dangling unanswered read-only assistant(tool_calls) tail (%d call(s))", len(tool_calls))
-    return agent_history[:-1]
+    return agent_history[:-1] + _scheduled_post_of(last)
 
 
 def sanitize_replay_history(agent_history: list[dict[str, Any]]) -> list[dict[str, Any]]:
