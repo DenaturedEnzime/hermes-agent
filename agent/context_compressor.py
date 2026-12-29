@@ -63,7 +63,7 @@ from agent.context_default_record import last_defaulted_context_length
 from agent.redact import redact_derived_text, redact_sensitive_text
 from session_rules import turns as _turns, voice_transcripts as _voice_transcripts
 from session_rules.checkpoints import newest_checkpoint_carrier, without_checkpoints
-from session_rules.turns import carry_summary_into_replay_sidecars, drop_stale_api_content
+from session_rules.turns import carries_scheduled_post, carry_summary_into_replay_sidecars, drop_stale_api_content
 from persistence.core.errors import PersistenceError
 from persistence.workers.vocabulary import PROACTIVE_PRUNE_COLD_CREDIT_MODEL_CONFIG_KEY, PROACTIVE_PRUNE_REARM_MODEL_CONFIG_KEY
 from tools.todo_tool import TODO_INJECTION_HEADER
@@ -3086,7 +3086,7 @@ class ContextCompressor(
         parts, call_index, call_count = [], {}, 0
         for msg in turns:
             role = msg.get("role", "unknown")
-            content = _voice_transcripts.user_row_content(msg)
+            content = msg["api_content"] if carries_scheduled_post(msg) else _voice_transcripts.user_row_content(msg)
             if isinstance(content, list):
                 content = "\n".join(_summary_part_text(part) for part in content if isinstance(part, (dict, str)))
             content = _redact_compaction_text(content or "")
@@ -3139,7 +3139,7 @@ class ContextCompressor(
             role = msg.get("role", "unknown")
             source = _turns.user_row_provenance(msg, for_task=True) if role == "user" else None
             synthetic_user = source is not None and source.is_synthetic
-            content = msg.get("content")
+            content = msg["api_content"] if carries_scheduled_post(msg) else msg.get("content")
             if source is not None and not synthetic_user:
                 content = _voice_transcripts.user_row_content(msg, _typed_user_text(source.human_text))
             # Keep results as internal evidence, but do not recursively embed old summaries.
@@ -4283,6 +4283,8 @@ Write only the summary body. Do not include any preamble or prefix."""
             if len(compressed) != before and _template_visible_role(carrier) == "assistant" and (
                 _last_template_visible_role(compressed[: compressed.index(carrier)]) != "user"
             ):
+                if carries_scheduled_post(carrier):
+                    carrier["content"] = carrier.pop("api_content")  # keep the post labelled in a user row
                 carrier["role"] = "user"
                 last_visible_role = _last_template_visible_role(compressed)
 
