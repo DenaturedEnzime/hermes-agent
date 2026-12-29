@@ -20,6 +20,7 @@ from typing import Any, List, Optional
 from gateway.inbound_reply_context import record_cron_delivery, recording_cron_delivery
 from gateway.outbound.targets import unknown_platform_error
 from gateway.session_context import mask_session_context
+from session_rules.turns import SCHEDULED_POST_RULE
 from cron import inbox as _inbox
 from session_rules.bot_chat_cron import wrap_cron_brief
 
@@ -219,11 +220,19 @@ def _cron_mirror_role(cfg: Optional[dict] = None) -> str:
         return "user"
 
 
-def _cron_mirror_payload(job: dict, text: str, cfg: Optional[dict] = None) -> tuple[str, str, Optional[dict]]:
-    """Return ``(content, role, display_metadata)`` for mirroring a cron brief."""
+_POST_END = "End of the scheduled job's post."
+
+
+def _cron_mirror_payload(job: dict, text: str, cfg: Optional[dict] = None) -> tuple[str, dict[str, Any]]:
+    """Return mirrored text and keyword arguments for ``mirror_to_session``."""
     if _cron_mirror_role(cfg) == "assistant":
-        return text, "assistant", {"cron_job_name": _cron_display_name(job)}
-    return _cron_mirror_message(job, text), "user", None
+        name = " ".join(_cron_display_name(job).split())
+        return text, {
+            "role": "assistant",
+            "display_metadata": {"cron_job_name": name},
+            "api_content": f"This is from the scheduled job {name}; {SCHEDULED_POST_RULE}\n{text.replace(_POST_END, '[...]')}\n{_POST_END}",
+        }
+    return _cron_mirror_message(job, text), {"role": "user"}
 
 
 def _maybe_mirror_cron_delivery(
@@ -239,12 +248,9 @@ def _maybe_mirror_cron_delivery(
         # Default ``user`` preserves strict alternation on every provider (#2221/#2313). Opt-in
         # ``assistant`` relies on repair_message_sequence merging consecutive assistant turns and
         # stores ``display_metadata.mirror_source == "cron"`` for client presentation.
-        content, role, display_metadata = _cron_mirror_payload(job, text)
-        ok = (mirror_to_session(platform_name, str(chat_id), content, source_label="cron",
-                                thread_id=thread_id, user_id=user_id, role=role, display_metadata=display_metadata)
-              if display_metadata is not None else
-              mirror_to_session(platform_name, str(chat_id), content, source_label="cron",
-                                thread_id=thread_id, user_id=user_id, role=role))
+        content, mirror_kwargs = _cron_mirror_payload(job, text)
+        ok = mirror_to_session(platform_name, str(chat_id), content, source_label="cron",
+                               thread_id=thread_id, user_id=user_id, **mirror_kwargs)
         if ok:
             logger.info("Job '%s': mirrored delivery into %s:%s session transcript", job.get("id", "?"), platform_name, chat_id)
         else:
@@ -313,12 +319,9 @@ def _seed_cron_session(
                 seeded_session_id = session_store.peek_session_id(session_store._generate_session_key(dest_source))
             seeded_session_id = seeded_session_id or session_store.get_or_create_session(
                 dest_source, touch_activity=not keep_existing).session_id
-    content, role, display_metadata = _cron_mirror_payload(job, text)
-    if display_metadata is not None:
-        return mirror_to_session(platform_name, str(chat_id), content, source_label="cron", thread_id=thread_id,
-                                 user_id=user_id, role=role, session_id=seeded_session_id, display_metadata=display_metadata)
+    content, mirror_kwargs = _cron_mirror_payload(job, text)
     return mirror_to_session(platform_name, str(chat_id), content, source_label="cron", thread_id=thread_id,
-                             user_id=user_id, role=role, session_id=seeded_session_id)
+                             user_id=user_id, session_id=seeded_session_id, **mirror_kwargs)
 
 
 def _seed_cron_thread_session(

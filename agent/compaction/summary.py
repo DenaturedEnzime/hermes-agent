@@ -810,6 +810,8 @@ class _FallbackRow:
     def of(cls, msg: Message) -> _FallbackRow:
         role, content = msg.get("role", "unknown"), msg.get("content")
         if role == "assistant":
+            if _turns.carries_scheduled_post(msg):
+                content = msg["api_content"]
             names = [_extract_tool_call_name_and_args(tc)[0] for tc in (msg.get("tool_calls") or [])]
             return cls("ASSISTANT", _compact_fallback_turn(content), names, False)
         if role != "user":

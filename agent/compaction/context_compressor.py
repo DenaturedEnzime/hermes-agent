@@ -93,7 +93,7 @@ from session_rules.turns import (
     HISTORICAL_TASK_HEADING, LEGACY_SUMMARY_PREFIX, MAX_ITERATIONS_SUMMARY_REQUEST, MODEL_ONLY_DISPLAY_METADATA_KEY,
     SUMMARY_PREFIX, _DB_PERSISTED_MARKER, _HANDOFF_MARKER_PREFIX, _HISTORICAL_SUMMARY_PREFIXES,
     _INFLIGHT_TASK_REPLAY_HEADER, _MERGED_PRIOR_CONTEXT_HEADER, _MERGED_SUMMARY_DELIMITER, _SUMMARY_END_MARKER,
-    _content_text_for_contains, carry_summary_into_replay_sidecars, is_compaction_summary_message,
+    _content_text_for_contains, carries_scheduled_post, carry_summary_into_replay_sidecars, is_compaction_summary_message,
     split_user_originated_turn, user_originated_turn_view,
 )
 
@@ -1394,7 +1394,7 @@ class ContextCompressor(
         parts, call_index, call_count = [], {}, 0
         for msg in turns:
             role = msg.get("role", "unknown")
-            content = _voice_transcripts.user_row_content(msg)
+            content = msg["api_content"] if carries_scheduled_post(msg) else _voice_transcripts.user_row_content(msg)
             if isinstance(content, list):
                 content = "\n".join(_summary_part_text(part) for part in content if isinstance(part, (dict, str)))
             content = _redact_compaction_text(content or "")
