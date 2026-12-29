@@ -12,6 +12,7 @@ import re
 import threading
 from collections import OrderedDict
 from collections.abc import Callable, Mapping, MutableMapping
+from itertools import islice, takewhile
 from typing import Any, Optional
 from uuid import uuid4
 
@@ -1612,6 +1613,8 @@ def _merge_consecutive_assistants(messages: list[dict]) -> tuple[list[dict], int
             else:
                 _count_unnamed_row(prev, msg)
                 _remember_own_row(prev)
+                if _is_mirror(prev) and not _is_mirror(msg):
+                    prev.pop("display_metadata")  # the merged row also holds the agent's own words
                 _remember_absorbed_row(prev, msg, folded=_merge_assistant_into(prev, msg))
             repairs += 1
             continue
@@ -1705,12 +1708,50 @@ def _merge_consecutive_users(messages: list[dict]) -> tuple[list[dict], int]:
     return merged, repairs
 
 
+def _is_mirror(msg: Any) -> bool:
+    metadata = msg.get("display_metadata") if isinstance(msg, dict) else None
+    return isinstance(metadata, dict) and bool(metadata.get("mirror"))
+
+
+def _move_mirrors_behind_tool_results(messages: list[dict]) -> tuple[list[dict], int]:
+    """Move mirrored rows appended during a tool run behind the results they interrupted."""
+    if not any(_is_mirror(msg) for msg in messages):
+        return messages, 0
+    out: list[dict] = []
+    held: list[dict] = []
+    pending: set[str] = set()
+    moved = 0
+    for index, msg in enumerate(messages):
+        if _is_mirror(msg) and pending:
+            following = takewhile(
+                lambda row: _is_mirror(row) or (isinstance(row, dict) and row.get("role") == "tool"),
+                islice(messages, index + 1, None))
+            if any(row.get("role") == "tool" and pending & tool_result_id_variants(row.get("tool_call_id"))
+                   for row in following):
+                held.append(msg)
+                moved += 1
+                continue
+        if held and (not isinstance(msg, dict) or msg.get("role") != "tool"):
+            out.extend(held)
+            held = []
+        out.append(msg)
+        if not isinstance(msg, dict):
+            continue
+        if msg.get("role") in ("assistant", "user"):
+            pending = set().union(*(tool_call_id_variants(call) for call in msg.get("tool_calls") or ()))
+        elif msg.get("role") == "tool":
+            pending.difference_update(tool_result_id_variants(msg.get("tool_call_id")))
+    if held:
+        out.extend(held)
+    return out, moved
+
+
 _COMMON_REPAIR_PASSES = (
     _merge_consecutive_assistants, drop_stray_tool_results, prune_unanswered_tool_calls,
     order_tool_results_by_call, _merge_consecutive_users,
 )
-_SEQUENCE_REPAIR_PASSES = (project_partial_batches, *_COMMON_REPAIR_PASSES)
-_STORE_READ_REPAIR_PASSES = (project_store_read_batches, *_COMMON_REPAIR_PASSES)
+_SEQUENCE_REPAIR_PASSES = (_move_mirrors_behind_tool_results, project_partial_batches, *_COMMON_REPAIR_PASSES)
+_STORE_READ_REPAIR_PASSES = (_move_mirrors_behind_tool_results, project_store_read_batches, *_COMMON_REPAIR_PASSES)
 
 def _normalize_sentinel_encoded_content(messages: list[dict]) -> None:
     """Decode any sentinel-encoded row content in place before the alternation passes run, so an
