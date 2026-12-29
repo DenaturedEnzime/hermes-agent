@@ -21,6 +21,7 @@ from typing import Any, Callable
 from tui_gateway import server
 from agent.message_sanitization import _sanitize_surrogates
 from gateway.session_presence import INPUT_METHODS, ClientPresence, receipt_time as presence_receipt_time
+from tui_gateway.app_session_links import link_frame, without_added_links
 from tui_gateway.event_replay import STREAMING_EVENT_TYPES, replay_epoch
 from tui_gateway.transport import MAX_PENDING_BYTES, FanoutBatch, accepts_encoded, serialize_frame
 from tui_gateway.ws_legacy_fallback import dispatch_legacy, legacy_fallback_allowed
@@ -433,7 +434,12 @@ class WSTransport:
             await sent
 
     async def _send_batch(self, batch: _Outgoing) -> None:
+        links = (self.client_identity or {}).get("kind") == "mobile"
         for line in batch.lines:
+            if links and "@session:" in line:
+                linked = await link_frame(line)
+                links = linked is not None  # the rest of the batch doesn't wait for another failure
+                line = linked or line
             if self._closed or (batch.sent is not None and batch.sent.cancelled()) or (
                     batch.is_current is not None and not batch.is_current()):
                 return
@@ -1219,7 +1225,7 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
                 continue
             messages += 1
             try:
-                req = json.loads(line)
+                req = json.loads(without_added_links(line))
             except json.JSONDecodeError as exc:
                 parse_errors += 1
                 _log.warning("ws parse error peer=%s index=%d error=%s payload=%r", peer, messages, exc, line[:_WS_LOG_PAYLOAD_PREVIEW])

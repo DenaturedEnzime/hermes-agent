@@ -26,6 +26,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.responses import StreamingResponse
 
 from tui_gateway import git_probe
+from tui_gateway.app_session_links import APP_USER_AGENT_RE, link_history
 
 from hermes_cli.session_listing import subagent_listing_scope
 from hermes_cli.web_deps import late
@@ -938,6 +939,13 @@ def _session_files_dir(profile) -> Path:
     return _history_profile_home(profile) / "sessions"
 
 
+async def _with_app_links(request: Optional[Request], profile: Optional[str], payload: dict) -> dict:
+    """*payload* with Sable links if the phone app asks for it."""
+    if request is None or not APP_USER_AGENT_RE.match(request.headers.get("user-agent", "")):
+        return payload
+    return await link_history(payload, _history_profile_home(profile), _on_transcript_pool)
+
+
 def _is_untyped_scaffold_notice(message) -> bool:
     """A ``[System: …]`` role=user row persisted without a ``display_kind``.
 
@@ -1163,6 +1171,7 @@ async def get_session_messages(
         "messages": projected_messages,
         "pagination": pagination,
     }
+    payload = await _with_app_links(request, profile, payload)
     return payload if request is None else await _on_transcript_pool(_conditional_list_response, request, payload)
 
 
@@ -1217,6 +1226,7 @@ async def get_session_messages_around(
     session_id: str, row_id: int = Query(..., ge=1), profile: Optional[str] = None,
     limit: int = Query(120, ge=1, le=120),
     tool_preview_chars: _ToolPreviewChars = None,
+    request: Request = None,  # type: ignore[assignment]  # None when awaited in-process
 ):
     """Bounded display page starting at a timeline prompt; no intervening payloads."""
     owner = _serving_profile(profile)
@@ -1236,7 +1246,7 @@ async def get_session_messages_around(
     result = await _on_transcript_pool(_with_db, profile, _read, read_only=True)
     result["messages"] = await _on_transcript_pool(
         _project_for_display, result["messages"], home=_history_profile_home(profile))
-    return result
+    return await _with_app_links(request, profile, result)
 
 
 @manage_router.get("/api/sessions/{session_id}/messages/{message_id}")
@@ -1245,6 +1255,7 @@ async def get_session_message(
     message_id: int,
     profile: Optional[str] = None,
     inline_images: bool = Query(True),
+    request: Request = None,  # type: ignore[assignment]  # None when awaited in-process
 ):
     """Fetch one display-visible message row with its full, untruncated content (Show all)."""
     if message_id < 1:
@@ -1269,11 +1280,11 @@ async def get_session_message(
         inline_images=inline_images)
     if not projected:
         raise HTTPException(status_code=404, detail="Message not found")
-    return {
+    return await _with_app_links(request, profile, {
         "session_id": sid,
         "profile": _serving_profile(profile),
         "message": projected[0],
-    }
+    })
 
 
 @manage_router.delete("/api/sessions/{session_id}")
