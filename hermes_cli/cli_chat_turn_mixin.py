@@ -270,13 +270,14 @@ class CLIChatTurnMixin:
         self._sync_fallback_chain_with_config(agent)  # chain added after this chat opened reaches this turn
         if hasattr(agent, "set_turn_attachments"):  # gateway-backed: uploads only what the user attached
             agent.set_turn_attachments(images or ())
+        agent._typed_text_pending = getattr(message, "typed", "")
         message = self._chat_route_images(message, images)
 
         if isinstance(message, str) and not isinstance(message, TimelineNotification):
             # ``@`` references are expanded once, by the gateway, against this session's cwd.
             # Lone surrogates (rich-text clipboard paste) crash the OpenAI SDK's JSON serialization.
             from agent.message_sanitization import _sanitize_surrogates
-            message = _sanitize_surrogates(message)
+            message = _sanitize_surrogates(str(message))
 
         self._chat_stage_user_message(agent, message)
         if isinstance(message, TimelineNotification):

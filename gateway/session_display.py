@@ -5,6 +5,9 @@ first-run kickoffs): model-facing text no client may render as a user bubble. A 
 ``title_preview`` that only the session titler reads. Both are facts about ONE admitted turn, committed with
 the admission row as ``display_v1`` so a retry, a queued drain or a managed child applies exactly what
 was admitted, and bound to that admission's own event, never to a later turn on the same task.
+
+``typed_text`` is what the user typed where the client turned it into another prompt (the classic
+CLI's ``/plan``, ``/learn`` and ``/init``). Plugins read it on the admission; the model never gets it.
 """
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -14,7 +17,7 @@ from session_rules.turns import describe_skill_invocation
 
 HIDDEN = 'hidden'
 _TITLE_PREVIEW_LIMIT = 1000
-_SUBMIT_FIELDS = ('display_kind', 'title_preview', 'reply_to')
+_SUBMIT_FIELDS = ('display_kind', 'title_preview', 'typed_text', 'reply_to')
 _display_turn: ContextVar[tuple | None] = ContextVar('display_turn', default=None)
 _submission_turn: ContextVar[tuple | None] = ContextVar('submission_turn', default=None)
 
@@ -25,20 +28,22 @@ def submit_display_fields(params):
 
 
 def admit_display(params):
-    """Wire ``display_kind`` / ``title_preview`` -> committed ``display_v1`` (``{}`` when absent).
+    """Wire ``display_kind`` / ``title_preview`` / ``typed_text`` -> committed ``display_v1`` (``{}`` when absent).
 
     Only ``hidden`` is a client-authorable kind; anything else is refused rather than rendered,
     so a typo can never turn machine text into a visible user row."""
-    kind, preview = params.get('display_kind'), params.get('title_preview')
+    kind, preview, typed = params.get('display_kind'), params.get('title_preview'), params.get('typed_text')
     if kind is not None and kind != HIDDEN:
         raise AuthorityRefusal('invalid_params')
-    if preview is not None and not isinstance(preview, str):
+    if any(text is not None and not isinstance(text, str) for text in (preview, typed)):
         raise AuthorityRefusal('invalid_params')
     committed = {}
     if kind:
         committed['kind'] = HIDDEN
     if preview and preview.strip():
         committed['title_preview'] = preview[:_TITLE_PREVIEW_LIMIT]
+    if typed and typed.strip():
+        committed['typed_text'] = typed
     if params.get('reply_to') is not None:
         from agent.reply_quote import normalize_reply_to
         reply_to = normalize_reply_to(params.get('reply_to'))
@@ -51,10 +56,9 @@ def admit_display(params):
 def restore_display(committed):
     """A committed ``display_v1`` arriving across a process boundary (managed worker), re-checked by the
     admission validator: only an object admission itself could have committed is accepted."""
-    if not isinstance(committed, dict) or not committed or set(committed) - {'kind', 'title_preview', 'reply_to'}:
+    if not isinstance(committed, dict) or not committed or set(committed) - {'kind', 'title_preview', 'typed_text', 'reply_to'}:
         raise AuthorityRefusal('invalid_params')
-    wire = {'display_kind': committed.get('kind'), 'title_preview': committed.get('title_preview'),
-            **({'reply_to': committed['reply_to']} if committed.get('reply_to') else {})}
+    wire = {**committed, 'display_kind': committed.get('kind')}
     if admit_display(wire).get('display_v1') != committed:
         raise AuthorityRefusal('invalid_params')
     return committed

@@ -569,6 +569,8 @@ class GatewayConnection:
             params = {**cli_reply_surface(client), **params}  # Explicit voice delegation wins.
             if getattr(client, "observe_computer_supported", False) is not True:
                 params.pop("observe_computer", None)  # older or remote owner: remain manual
+        if getattr(client, "typed_text_supported", False) is not True:
+            params.pop("typed_text", None)  # An older gateway refuses the whole prompt over it.
         return asyncio.run_coroutine_threadsafe(client.rpc(method, _timeout=budget, **params), loop), epoch
 
     def call_until(self, method, wake, **params):

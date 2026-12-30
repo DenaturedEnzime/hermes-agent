@@ -312,6 +312,9 @@ class CanonicalSubmitParams(CanonicalSessionParams):
     # titler input only, never model input.
     display_kind: Literal['hidden'] | None = None
     title_preview: str | None = None
+    # What the user typed where the client turned it into another prompt (the classic CLI's /plan, /learn
+    # and /init): for plugins, never model input. Only for an owner whose ready frame has ``typed_text``.
+    typed_text: str | None = None
     # Desktop quote-reply target (HADESK-838), committed per admission as display_v1.reply_to.
     reply_to: dict[str, JsonValue] | None = None
     # Classic CLI per-turn inputs, committed per admission (``cli_turn_v1``): who wrote the turn

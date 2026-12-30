@@ -95,6 +95,11 @@ the user turn. The session's launch policy, tools and cached system prompt stay 
 field for older gateways. An exact retry keeps the first admission's format even across an
 upgrade. Bot Chat stays on its launch format; explicit HUD and live-voice turns keep their own.
 
+A client that turns what the user typed into another prompt can send the original along as
+`typed_text` when `gateway.ready` advertises `typed_text: true`, as the classic CLI does for `/plan`,
+`/learn` and `/init`. It is kept on the admission (`display_v1.typed_text`) for plugins; the model only
+gets `text`. An older gateway refuses a submission that has it.
+
 Attach another authenticated viewer with `session.resume({session_id})`, and submit
 through `prompt.submit({session_id, submission_id, text})`. The accepted receipt is durable
 admission, not inference completion. Closing every viewer leaves the execution and its

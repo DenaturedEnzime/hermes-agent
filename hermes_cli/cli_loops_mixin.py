@@ -27,14 +27,16 @@ class SubmittedPrompt(str):
 
 
 class AutomaticPrompt(str):
-    """Queue provenance survives until dequeue; matching text typed by a person stays human."""
+    """Queue provenance survives until dequeue; matching text typed by a person stays human.
+    ``typed`` is the command the prompt stands for, as the user typed it."""
 
     verify_at: float = 0.0
     human_text: str = ""
+    typed: str = ""
 
-    def __new__(cls, text, *, verify_at=0.0, human_text=""):
+    def __new__(cls, text, *, verify_at=0.0, human_text="", typed=""):
         item = super().__new__(cls, text)
-        item.verify_at, item.human_text = verify_at, human_text
+        item.verify_at, item.human_text, item.typed = verify_at, human_text, typed
         return item
 
 

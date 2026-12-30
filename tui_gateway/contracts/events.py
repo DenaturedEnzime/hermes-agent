@@ -65,6 +65,8 @@ class GatewayReadyPayload(Payload):
     session_authority: bool | None = None
     # Accepts ordinary reply formats as well as HUD/live voice on canonical submissions.
     reply_surface: bool | None = None
+    # Accepts ``typed_text`` on canonical submissions.
+    typed_text: bool | None = None
     # Local owner accepts an explicit first-turn desktop observation request.
     observe_computer: bool | None = None
     #: Content etag of ``skin`` (``change_watcher.skin_etag``): a client that already holds this

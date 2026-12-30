@@ -113,6 +113,18 @@ def test_cli_declares_its_reply_format_to_a_capable_gateway(make_agent):
     assert dict(client.calls)["prompt.replace_queued"]["surface"] == "cli"
 
 
+def test_what_was_typed_only_goes_to_a_gateway_that_takes_it(make_agent):
+    agent, client = make_agent([frame("message.complete", {"text": "ok", "status": "complete"})])
+    agent._typed_text_pending = "/plan a trip"
+    for supported in (False, True):
+        client.typed_text_supported = supported
+        client.calls.clear()
+        agent.run_conversation("Plan this: a trip")
+        submit = dict(client.calls)["prompt.submit"]
+        assert submit["text"] == "Plan this: a trip" and "api_text" not in submit
+        assert submit.get("typed_text") == ("/plan a trip" if supported else None)
+
+
 def test_tool_events_drive_progress_and_complete_callbacks(make_agent):
     progress, completes = [], []
     agent, _ = make_agent(

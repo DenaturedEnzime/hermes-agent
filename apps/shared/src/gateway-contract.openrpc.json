@@ -13365,6 +13365,18 @@
             "default": null,
             "title": "Title Preview"
           },
+          "typed_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Typed Text"
+          },
           "reply_to": {
             "anyOf": [
               {
@@ -21929,6 +21941,18 @@
             ],
             "default": null,
             "title": "Reply Surface"
+          },
+          "typed_text": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Typed Text"
           },
           "observe_computer": {
             "anyOf": [
