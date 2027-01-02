@@ -467,11 +467,13 @@ def committed_route_envelope(authority, entry, *, human_only=False, user_id=None
     """The route's last committed native envelope with connector provenance (what a producer turn
     borrows), or ``None`` while no matching message was admitted there. ``human_only`` skips an
     automation wake's own envelope, so a reused route cannot launder a sender through it;
-    ``user_id`` keeps a shared route's wake on the producer's own authenticated sender."""
+    ``user_id`` keeps a shared route's wake on the producer's own authenticated sender. A wake that
+    had no committed message to borrow from (``_stored_route_envelope``) never lends its own."""
     # Admissions belong to the logical root; ``entry.session_id`` is only the transcript tip.
     def lends(payload):
         envelope = payload['native_text_v1']
         return bool(envelope) and not (human_only and 'automation' in envelope) and (
+            not envelope.get('automation', {}).get('stored_route')) and (
             user_id is None or str((envelope.get('source') or {}).get('user_id') or '') == str(user_id))
     row = authority_persistence(authority).admissions.latest_admission(
         session_id=authority.logical_owner(entry.session_id), payload_marker='native_text_v1', accept=lends)
@@ -516,7 +518,8 @@ def _shared_route(authority, entry):
 
 
 def wake_route_envelope(authority, entry, requester_user_id=None):
-    """The current conversation's committed envelope, or its predecessor's.
+    """The current conversation's committed envelope, its predecessor's or, when neither has one and the
+    route is not shared, one proven from its stored origin (``_stored_route_envelope``).
 
     A conversation created by ``/new`` has no committed input of its own until one of its messages
     is admitted. Its predecessor on the same route still carries the chat's identity and connector
@@ -543,7 +546,7 @@ def wake_route_envelope(authority, entry, requester_user_id=None):
     for _ in range(_MAX_RESET_ANCESTORS):
         parent = _reset_predecessor(authority_persistence(authority), current, seen)
         if parent is None:
-            return None
+            return None if shared else _stored_route_envelope(authority, entry, requester)
         # A compression tip is not a conversation of its own; its admissions live on the root.
         parent = authority.logical_owner(parent)
         if parent in seen:
@@ -557,6 +560,32 @@ def wake_route_envelope(authority, entry, requester_user_id=None):
     logger.warning("wake_route_envelope exhausted %d ancestors for route %s",
                    _MAX_RESET_ANCESTORS, entry.session_key)
     return None
+
+
+def _stored_route_envelope(authority, entry, requester):
+    """An envelope built from *entry*'s stored origin, for a result whose conversation has no message
+    committed from the chat, such as one used only from the Hermes apps or opened by a Kanban wake.
+
+    Returned only if *requester* (the user the work ran as) is the origin's own user and still
+    authorized without adapter-time grants, and the chat's bot is known and connected. Not for a
+    relayed chat (only a message's seal proves it), nor where the wake would otherwise borrow
+    someone else's message, here or before ``/new``. ``stored_route`` keeps later wakes and plugins
+    from borrowing it.
+    """
+    from gateway.session_identity import replace_source
+    from gateway.session_ingress_context import _binding
+    runner = authority.runner
+    source = runner._restored_source(entry)
+    adapter = runner._intake_adapter_for(source)  # None when several bots are served and none is on record
+    if (adapter is None or adapter.platform == Platform.RELAY or str(source.user_id) != requester
+            or wake_route_envelope(authority, entry) is not None  # someone else's: the requester has none
+            or not runner._is_user_authorized_for_source(source, allow_adapter_delegation=False)):
+        return None
+    if not getattr(runner.config, 'multiplex_profiles', False):
+        source = replace_source(source, profile=None)  # a Kanban wake names the only profile there is
+    provenance = _binding(runner, source, runner._owning_profile(adapter, source.platform)[1])[-1]
+    return {'source': {**source.to_dict(), 'is_bot': source.is_bot}, 'provenance': provenance,
+            'timestamp': datetime.fromtimestamp(0, UTC).isoformat(), 'event': {}, 'stored_route': True}
 
 
 def snapshot_automation(authority, adapter, event, identity):
@@ -592,6 +621,8 @@ def snapshot_automation(authority, adapter, event, identity):
         raise AuthorityRefusal('admission_conflict')
     provenance = deepcopy(envelope['provenance'])
     source = deepcopy(envelope['source'])
+    if envelope.get('stored_route'):
+        notification['stored_route'] = True
     # Never anchor the wake to the stale human message; ``to_dict`` already omits a null anchor.
     source.pop('message_id', None)
     if 'relay' in provenance:

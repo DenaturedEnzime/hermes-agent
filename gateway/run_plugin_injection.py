@@ -430,7 +430,7 @@ class GatewayPluginInjectionMixin:
 
     def _plugin_origin_admissible(self, source: SessionSource, *, plugin_home: Optional[Path], plugin_id: str) -> bool:
         """Under the session authority a plugin turn borrows the connector provenance of a human
-        message already committed in that chat, and the gateway never mints it for a chat the
+        message already committed in that chat, and a plugin never gets it for a chat the
         platform did not deliver: refuse such an origin here, so the plugin gets ``False`` instead of
         a ``True`` for a turn the dispatch then drops. Dispatch rechecks."""
         from gateway.session_authorities import authority_for_home
@@ -465,7 +465,7 @@ class GatewayPluginInjectionMixin:
         async with self._plugin_injection_scope(source):
             from gateway.session_authorities import active_authority
             if active_authority(self) is not None:
-                # The FIFO admits a producer turn only into a session that already holds a
+                # The FIFO admits a plugin turn only into a session that already holds a
                 # committed human turn (its connector provenance is borrowed, never minted), so
                 # an origin with no session yet is refused rather than run outside the FIFO.
                 entry = await self.async_session_store.lookup_by_session_key(session_key)
