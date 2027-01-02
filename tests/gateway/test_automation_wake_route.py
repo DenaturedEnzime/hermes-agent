@@ -296,7 +296,7 @@ async def test_wake_prefers_the_fresh_conversations_own_envelope(tmp_path, monke
 
 @pytest.mark.asyncio
 async def test_wake_without_any_envelope_still_refuses(tmp_path, monkeypatch):
-    """A route whose whole lineage has no committed input still refuses; the fallback is not a blanket admit."""
+    """A route whose whole lineage has no committed input still refuses a wake that names no requester."""
     runner, authority, adapter, _source, _metadata = await _native_owner(tmp_path, monkeypatch, 'human-1')
     try:
         empty_source = adapter.build_source(chat_id='99', chat_type='dm', user_id='42',
@@ -311,6 +311,105 @@ async def test_wake_without_any_envelope_still_refuses(tmp_path, monkeypatch):
             await authority.admit_automation(adapter, event, 'notice')
     finally:
         authority.runner.session_store.close_all_db_handles()
+
+
+async def _unwritten_thread(tmp_path, monkeypatch, chat_type='dm'):
+    """A thread with a session but no message committed from the chat, its origin as read back after a
+    restart. ``shared_session`` is set as on a Matrix direct room with a third member, still a ``dm``."""
+    runner, adapter, authority, _ = await _discord_owner(tmp_path, monkeypatch)
+    monkeypatch.setenv('DISCORD_ALLOWED_USERS', '42,43')
+    entry = runner.session_store.get_or_create_session(adapter.build_source(
+        chat_id='9', chat_type=chat_type, user_id='42', user_name='human', thread_id='9', message_id='root'))
+    entry.origin = SessionSource.from_dict(entry.origin.to_dict() | {'shared_session': True})
+    return runner, adapter, authority, entry
+
+
+def _result(entry, user_id='42'):
+    return {'type': 'completion', 'session_id': 'proc', 'started_at': 1, 'session_key': entry.session_key,
+            'parent_session_id': entry.session_id, 'user_id': user_id}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('opened_by', ['app', 'kanban', 'app after /new'])
+async def test_result_returns_to_a_thread_nobody_wrote_to_from_the_chat(tmp_path, monkeypatch, opened_by):
+    from gateway.session_automation import committed_route_envelope
+    from gateway.session_contract import SessionActor, SessionRef, Submission
+    from gateway.session_envelope import check_native_route
+    from gateway.session_route_recovery import restore_routed_session
+    runner, adapter, authority, entry = await _unwritten_thread(tmp_path, monkeypatch)
+    try:
+        if opened_by == 'app after /new':
+            entry = runner.session_store.reset_session(entry.session_key)
+        if opened_by == 'kanban':
+            entry.origin.profile = 'default'  # as the notifier's source names it
+        else:
+            actor = SessionActor('uid:501', authority.profile_id,
+                                 frozenset({'session:submit', 'session:operator'}), 'desktop')
+            await authority.submit(actor, Submission(
+                ref=restore_routed_session(authority, entry.session_id), request_id='typed', payload={'text': 'go'},
+                intent='queue'))
+        assert await runner._inject_watch_notification('[done]', _result(entry)) is True
+        wake = authority.persistence.admissions.list(session_id=entry.session_id, pending_only=False)[-1]
+        source = wake.payload['native_text_v1']['source']
+        assert (source['chat_id'], source['thread_id'], source['user_id']) == ('9', '9', '42')
+        # The drain's pre-claim proof, which a gateway restarted in between repeats.
+        await check_native_route(
+            runner, wake.payload, authority.physical_target(SessionRef(authority.profile_id, entry.session_id)),
+            entry.origin, adapter)
+        # It proves this result only: a plugin still needs a person's message in the chat.
+        assert committed_route_envelope(authority, entry) is None
+    finally:
+        runner.session_store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('chat_type, user_id, allowed', [
+    pytest.param('dm', '43', '42,43', id='another user'),
+    pytest.param('dm', '42', '43', id='no longer allowed'),
+    pytest.param('group', '42', '42,43', id='shared thread'),
+])
+async def test_result_is_refused_without_proof_of_its_user(tmp_path, monkeypatch, caplog, chat_type, user_id, allowed):
+    runner, _adapter, _authority, entry = await _unwritten_thread(tmp_path, monkeypatch, chat_type)
+    try:
+        monkeypatch.setenv('DISCORD_ALLOWED_USERS', allowed)
+        entry.origin.role_authorized = True  # an adapter's role grant does not count here
+        assert await runner._inject_watch_notification('[done]', _result(entry, user_id)) is False
+        assert 'not_found' in caplog.text
+    finally:
+        runner.session_store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+async def test_result_is_refused_where_only_someone_else_wrote(tmp_path, monkeypatch, caplog):
+    runner, adapter, authority, entry = await _unwritten_thread(tmp_path, monkeypatch)
+    try:
+        other = adapter.build_source(chat_id='9', chat_type='dm', user_id='43', thread_id='9')
+        await _admit_human(runner, authority, MessageEvent(text='human', source=other, message_id='human'))
+        entry = runner.session_store.reset_session(entry.session_key)  # /new does not make it one person's
+        assert await runner._inject_watch_notification('[done]', _result(entry)) is False
+        assert 'not_found' in caplog.text
+    finally:
+        runner.session_store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('relayed', [False, True])
+async def test_result_is_refused_without_proof_of_its_bot(tmp_path, monkeypatch, caplog, relayed):
+    from hermes_constants import get_hermes_home
+    runner, _adapter, _authority, entry = await _unwritten_thread(tmp_path, monkeypatch)
+    try:
+        if relayed:  # allowed and connected, but only the seal on a message proves it
+            relay, transport = _relay_adapter()
+            transport._descriptors_by_platform, transport._identities = {'discord': relay.descriptor}, [('discord', 'bot')]
+            runner.adapters = {Platform.RELAY: relay}
+            entry.origin.delivered_via_upstream_relay = True
+        else:  # several profiles' bots may be served, and none is on record
+            runner.config.multiplex_profiles = True
+            runner.config._runtime_profile_homes = (('default', get_hermes_home()),)
+        assert await runner._inject_watch_notification('[done]', _result(entry)) is False
+        assert 'not_found' in caplog.text
+    finally:
+        runner.session_store.close_all_db_handles()
 
 
 @pytest.mark.asyncio
